@@ -1,3 +1,8 @@
+0.1.7-DEV
+=========
+- fix the smoothed state variance of kalman_smoother! (Valpha): P_t - P_t*N_{t-1}*P_t in every
+  period (it used N_t, and the last period returned P_t)
+
 0.1.6
 =====
 - fix filter when F is singular

@@ -165,7 +165,8 @@ function kalman_smoother!(Y::AbstractArray{V},
         update_r!(ws.r, vZsmall, viFv, ws.L, ws.r_1)
         if (length(alphah) > 0 ||
             hasmeasurementerror ||
-            length(etah) > 0)
+            length(etah) > 0 ||
+            length(Valpha) > 0)
             # N_{t-1} = Z_t'iF_t*Z_t + L_t'N_t*L_t (DK 4.44)
             get_iFZ!(viFZ, vcholF, vZsmall)
             update_N!(ws.N, vZsmall, viFZ, ws.L, ws.N_1, ws.PTmp)
@@ -206,12 +207,9 @@ function kalman_smoother!(Y::AbstractArray{V},
 
         if length(Valpha) > 0
             vValpha = view(Valpha, :, :, t)
-            if t==last
-                copy!(vValpha,vP)
-            else
-                # Valpha_t = P_t - P_t*N_{t-1}*P_t (DK 4.44)
-                get_Valpha!(vValpha, vP, ws.N_1, ws.PTmp)
-            end
+            # Valpha_t = P_t - P_t*N_{t-1}*P_t (DK 4.44); ws.N holds N_{t-1} here, ws.N_1 holds
+            # N_t (N_last = 0, so N_{last-1} = Z'iF*Z and Valpha_last is not P_last)
+            get_Valpha!(vValpha, vP, ws.N, ws.PTmp)
         end
 
         copy!(ws.r_1, ws.r)
