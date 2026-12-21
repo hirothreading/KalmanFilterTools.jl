@@ -50,6 +50,33 @@ pseudo2(n, m, s) = [sin(1.3 * i + 2.9 * j + s) + 0.4 * cos(2.3 * i * j + s) for 
         @test KalmanFilterTools.badly_conditioned_F([1.0 1.0; 1.0 1.0], 1e-10)
         @test !KalmanFilterTools.badly_conditioned_F([1.0 0.2; 0.2 1.0], 1e-10)
     end
+    @testset "certificate of the conditioning test" begin
+        # needs_conditioning_test may skip the exact test only where MATLAB's rcond(F) >= kalman_tol:
+        # symmetric positive definite matrices of sizes 1 to 7 with condition numbers from 1 to 1e14
+        ws = KalmanLikelihoodWs(7, 7, 3, 1)
+        nskip = 0
+        nall = 0
+        for n in 1:7, logκ in 0:0.5:14, s in 1:3
+            Qm = Matrix(qr(pseudo2(n, n, s + logκ)).Q)
+            λ = n == 1 ? [1.0] : 10.0 .^ range(0, -logκ; length = n)
+            F = Qm * Diagonal(λ) * Qm'
+            F = 1e-3 * (F + F') / 2
+            U = copy(F)
+            _, info = LinearAlgebra.LAPACK.potrf!('U', U)
+            skip = !KalmanFilterTools.needs_conditioning_test(F, U, info, 1e-10, ws)
+            nall += 1
+            if skip
+                nskip += 1
+                @test KalmanFilterTools.matlab_rcond(F) >= 1e-10
+            end
+        end
+        # the certificate holds for most of the well-conditioned matrices
+        @test nskip > nall / 3
+        # one observed variable: no exact test
+        @test !KalmanFilterTools.needs_conditioning_test(fill(2.0, 1, 1), fill(sqrt(2.0), 1, 1), 0, 1e-10, ws)
+        # a failed Cholesky decomposition: the exact test
+        @test KalmanFilterTools.needs_conditioning_test([1.0 1.0; 1.0 1.0], [1.0 1.0; 1.0 0.0], 2, 1e-10, ws)
+    end
     @testset "diffuse filters" begin
         # a random walk and a stationary state; y1 = x1 + x2, y2 = x1 + x3 (Finf = Z Pinf Z' singular)
         Td = [1.0 0 0; 0 0.7 0; 0 0 0.9]

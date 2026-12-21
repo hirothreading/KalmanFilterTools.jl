@@ -1,3 +1,10 @@
+0.1.10-DEV
+==========
+- kalman_likelihood(...; kalman_tol): the exact (LU) conditioning test runs only where a rigorous
+  certificate from the Cholesky factor (comparison-matrix bounds on the inverse) does not prove
+  rcond(F) >= kalman_tol; replaces the dpocon estimate. Same decisions and results; the check costs
+  a few percent of the filter instead of 15 to 45%.
+
 0.1.9-DEV
 =========
 - likelihood filters as MATLAB Dynare 7.2 runs them (src/dynare_likelihood.jl):

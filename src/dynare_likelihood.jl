@@ -24,36 +24,72 @@ end
 # MATLAB's rank(A, tol): the number of singular values larger than tol
 matlab_rank(A::AbstractMatrix, tol) = isempty(A) ? 0 : count(>(tol), svdvals(Matrix(A)))
 
-# LAPACK dpocon: estimate of the reciprocal condition number (1-norm) of a symmetric positive
-# definite matrix from its Cholesky factor U (upper triangle of `U`), without allocation
-function pocon_upper(U::StridedMatrix{Float64}, anorm::Float64, work::Vector{Float64}, iwork::Vector{LinearAlgebra.BlasInt})
-    n = size(U, 1)
-    rcond = Ref{Float64}(0.0)
-    info = Ref{LinearAlgebra.BlasInt}(0)
-    ccall((LinearAlgebra.BLAS.@blasfunc(dpocon_), LinearAlgebra.libblastrampoline), Cvoid,
-          (Ref{UInt8}, Ref{LinearAlgebra.BlasInt}, Ptr{Float64}, Ref{LinearAlgebra.BlasInt}, Ref{Float64}, Ref{Float64},
-           Ptr{Float64}, Ptr{LinearAlgebra.BlasInt}, Ptr{LinearAlgebra.BlasInt}, Clong),
-          'U', n, U, max(1, stride(U, 2)), anorm, rcond, work, iwork, info, 1)
-    return rcond[]
-end
-
 """
     needs_conditioning_test(F, cholF, info, kalman_tol, ws)
 
-Whether `badly_conditioned_F` must be evaluated: always when the Cholesky decomposition of `F`
-failed (`info != 0`); otherwise only when LAPACK's estimate of the reciprocal condition number
-from the Cholesky factor is below `1e4 * kalman_tol` (both this estimate and MATLAB's, from the LU
-decomposition, approximate the same number, within a small factor; the margin leaves the exact
-test to `badly_conditioned_F` wherever it could fail). Uses the work arrays of `ws`, no allocation.
+Whether the exact test `badly_conditioned_F` (MATLAB's) must be evaluated for the forecast error
+variance `F`, whose Cholesky decomposition (of `(F + F')/2`, upper factor `U` in `cholF`) has just
+been computed with return code `info`. Returns `false` only with a certificate that MATLAB's
+`rcond(F) >= kalman_tol`, so that the exact test could only answer "not badly conditioned": the
+decisions are those of the exact test in every period. No allocation (work array of `ws`).
+
+The certificate (all quantities computed with nonnegative terms only):
+- MATLAB's `rcond(F)` is `1 / (‖F‖₁ est)`, where LAPACK's estimate `est` of `‖F⁻¹‖₁` (dgecon,
+  from the LU factors) is the norm of a vector `F⁻¹x` with `‖x‖₁ = 1`: `est ≤ ‖F⁻¹‖₁` up to
+  rounding. So `rcond(F) ≥ 1 / (‖F‖₁ ‖F⁻¹‖₁)`, the exact reciprocal condition number.
+- With `(F + F')/2 = U'U`, `F⁻¹ = U⁻¹U⁻ᵀ` and `‖F⁻¹‖₁ ≤ ‖U⁻¹‖₁ ‖U⁻¹‖_∞`. For the upper
+  triangular `U` with positive diagonal and its comparison matrix `M` (`M_ii = U_ii`,
+  `M_ij = -|U_ij|`), `|U⁻¹| ≤ M⁻¹` elementwise and `M⁻¹ ≥ 0`, so `‖U⁻¹‖_∞ ≤ max(M⁻¹ e)` and
+  `‖U⁻¹‖₁ ≤ max(M⁻ᵀ e)` (e: the vector of ones), two triangular solves with nonnegative terms.
+- Hence `rcond(F) ≥ L = 1 / (‖F‖₁ max(M⁻¹e) max(M⁻ᵀe))`. The certificate is `L ≥ 4 kalman_tol`:
+  the factor 4 covers the rounding of the Cholesky factor, of the solves and of MATLAB's LU and
+  estimate, and the asymmetry of `F` (all relative perturbations of order n eps times the
+  condition number, which the certificate bounds by 1/(4 kalman_tol), 2.5e9 with the default
+  1e-10: below 1e-5 for the sizes of observation vectors).
+Without a certificate (failed Cholesky decomposition, non-finite `F`, or `L < 4 kalman_tol`) the
+exact test runs. For one observed variable `L = 1`: the exact test runs only if the decomposition
+fails.
 """
-function needs_conditioning_test(F::AbstractMatrix{Float64}, cholF::StridedMatrix{Float64}, info::Integer,
+function needs_conditioning_test(F::AbstractMatrix{Float64}, cholF::AbstractMatrix{Float64}, info::Integer,
                                  kalman_tol::Real, ws)
     info != 0 && return true
     n = size(F, 1)
     n == 0 && return false
-    anorm = opnorm(F, 1)
+    # ‖F‖₁: the largest column sum of absolute values
+    anorm = 0.0
+    @inbounds for j in 1:n
+        c = 0.0
+        for i in 1:n
+            c += abs(F[i, j])
+        end
+        anorm = max(anorm, c)
+    end
     isfinite(anorm) || return true
-    return pocon_upper(cholF, anorm, ws.rcond_work, ws.rcond_iwork) < 1e4 * kalman_tol
+    x = ws.rcond_work
+    # M⁻¹e: back substitution
+    xmax = 0.0
+    @inbounds for i in n:-1:1
+        s = 1.0
+        for j in (i + 1):n
+            s += abs(cholF[i, j]) * x[j]
+        end
+        uii = cholF[i, i]
+        uii > 0 || return true
+        x[i] = s / uii
+        xmax = max(xmax, x[i])
+    end
+    # M⁻ᵀe: forward substitution, in the second half of the work array
+    ymax = 0.0
+    @inbounds for j in 1:n
+        s = 1.0
+        for i in 1:(j - 1)
+            s += abs(cholF[i, j]) * x[n + i]
+        end
+        x[n + j] = s / cholF[j, j]
+        ymax = max(ymax, x[n + j])
+    end
+    L = 1.0 / (anorm * xmax * ymax)
+    return !(L >= 4 * kalman_tol)
 end
 
 """
