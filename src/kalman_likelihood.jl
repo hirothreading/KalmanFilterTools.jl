@@ -25,6 +25,9 @@ struct KalmanLikelihoodWs{T, U} <: KalmanWs{T, U}
     tmp_ns::Vector{T}
     PZi::Vector{T}
     kalman_tol::T
+    # work arrays of the conditioning test (needs_conditioning_test)
+    rcond_work::Vector{T}
+    rcond_iwork::Vector{LinearAlgebra.BlasInt}
 
     function KalmanLikelihoodWs{T, U}(ny::U, ns::U, np::U, nobs::U) where {T <: AbstractFloat, U <: Integer}
         csmall = Vector{T}(undef, ny)
@@ -55,7 +58,8 @@ struct KalmanLikelihoodWs{T, U} <: KalmanWs{T, U}
 
          new(csmall, Zsmall, iZsmall, RQ, QQ, v, F, cholF, cholH, LTcholH,
             iFv, a1, K, ZP, iFZ, PTmp, oldP, lik, cholHset, ystar,
-            Zstar, Hstar, tmp_ns, PZi, kalman_tol)
+            Zstar, Hstar, tmp_ns, PZi, kalman_tol, Vector{T}(undef, 3 * ny),
+            Vector{LinearAlgebra.BlasInt}(undef, ny))
     end
 end
 
@@ -73,7 +77,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            start::V,
                            last::V,
                            presample::V,
-                           ws::KalmanWs) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           ws::KalmanWs;
+                           kalman_tol::Union{Nothing, Real} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
@@ -88,6 +93,10 @@ function kalman_likelihood(Y::AbstractMatrix{X},
         # F  = Z*P*Z' + H
         get_F!(ws.F, ws.ZP, Z, P, H)
         info = get_cholF!(ws.cholF, ws.F)
+        # with kalman_tol: MATLAB Dynare's test (kalman_filter.m); a badly conditioned F stops the
+        # filter, -Inf is returned (MATLAB's LIK = Inf) and the caller decides what to do
+        kalman_tol !== nothing && needs_conditioning_test(ws.F, ws.cholF, info, kalman_tol, ws) &&
+            badly_conditioned_F(ws.F, kalman_tol) && return U(-Inf)
         if info != 0 || rcond(ws.cholF) < 1e-12
             # F is near singular
             if !cholHset
@@ -125,7 +134,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            last::V,
                            presample::V,
                            ws::KalmanWs,
-                           data_pattern::Vector{Vector{V}}) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           data_pattern::Vector{Vector{V}};
+                           kalman_tol::Union{Nothing, Real} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
@@ -138,6 +148,17 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     @inbounds while t <= last
         pattern = data_pattern[t]
         ndata = length(pattern)
+        if kalman_tol !== nothing && ndata == 0
+            # no observation (missing_observations_kalman_filter.m): a = T*a, P = T*P*T' + QQ
+            ws.lik[t] = 0.0
+            mul!(ws.a1, T, a)
+            copy!(a, ws.a1)
+            mul!(ws.PTmp, T, P)
+            copy!(P, ws.QQ)
+            mul!(P, ws.PTmp, transpose(T), 1.0, 1.0)
+            t += 1
+            continue
+        end
         vH = view(H, pattern, pattern)
         vv = view(ws.v, 1:ndata)
         vF = view(ws.F, 1:ndata, 1:ndata)
@@ -154,6 +175,9 @@ function kalman_likelihood(Y::AbstractMatrix{X},
         # F  = Z*P*Z' + H
         get_F!(vF, vZP, vZsmall, P, vH)
         info = get_cholF!(vcholF, vF)
+        # with kalman_tol: MATLAB Dynare's test (missing_observations_kalman_filter.m)
+        kalman_tol !== nothing && needs_conditioning_test(vF, vcholF, info, kalman_tol, ws) &&
+            badly_conditioned_F(vF, kalman_tol) && return U(-Inf)
         if info != 0 || rcond(vcholF) < 1e-10
             # F is near singular
             if !cholHset

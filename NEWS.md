@@ -1,3 +1,13 @@
+0.1.9-DEV
+=========
+- likelihood filters as MATLAB Dynare 7.2 runs them (src/dynare_likelihood.jl):
+  kalman_likelihood(...; kalman_tol) stops at a badly conditioned forecast error variance
+  (kalman_filter.m's test) and returns -Inf, and steps over periods without observations; new
+  univariate_kalman_likelihood (univariate_kalman_filter.m), kalman_filter_d_likelihood
+  (kalman_filter_d.m, missing_observations_kalman_filter_d.m) and
+  univariate_kalman_filter_d_likelihood (univariate_kalman_filter_d.m). Without kalman_tol,
+  kalman_likelihood is unchanged.
+
 0.1.7-DEV
 =========
 - fix the smoothed state variance of kalman_smoother! (Valpha): P_t - P_t*N_{t-1}*P_t in every
