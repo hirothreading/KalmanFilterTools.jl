@@ -2,9 +2,11 @@
 # Dynare Team, GPL-3+): the test of a badly conditioned forecast error variance of kalman_filter.m
 # and missing_observations_kalman_filter.m (used by kalman_likelihood with the keyword kalman_tol),
 # the univariate filter (univariate_kalman_filter.m), and the diffuse filters (kalman_filter_d.m,
-# missing_observations_kalman_filter_d.m, univariate_kalman_filter_d.m). The steady-state filters
-# (riccati_tol) are not ported: these filters run the full recursion in every period (MATLAB with
-# riccati_tol = -1). Plain dense linear algebra, in the order of the MATLAB code.
+# missing_observations_kalman_filter_d.m, univariate_kalman_filter_d.m), and the switch to the
+# steady-state filters (kalman_filter_ss.m, univariate_kalman_filter_ss.m) with the keyword
+# riccati_tol (off by default: the full recursion in every period, MATLAB with riccati_tol = -1).
+# As in MATLAB the diffuse filters never switch. Plain dense linear algebra, in the order of the
+# MATLAB code.
 
 # MATLAB's rcond: reciprocal condition number in the 1-norm, from the LU decomposition (LAPACK
 # dgetrf and dgecon); 0 for an exactly singular matrix
@@ -118,13 +120,21 @@ end
 
 """
     univariate_kalman_likelihood(Y, Z, H1, T, R, Q, a, P, start, last, presample, kalman_tol,
-                                 data_pattern) -> (loglik, lik)
+                                 data_pattern; riccati_tol = -1.0, steady_state_start = nothing)
+        -> (loglik, lik)
 
 The univariate Kalman filter (each observed variable in turn, Durbin and Koopman (2012) section
-6.4), ported from matlab/kalman/likelihood/univariate_kalman_filter.m (Dynare 7.2, without the
-steady-state filter). `Z` is the selection matrix (observed variable × state), `H1` the diagonal
-of the variance of the measurement errors (a correlated one must be put in the state vector
-first), `a`, `P` the mean and variance of the state in period `start` (not modified),
+6.4), ported from matlab/kalman/likelihood/univariate_kalman_filter.m and
+univariate_kalman_filter_ss.m (Dynare 7.2). With `riccati_tol >= 0` the filter switches to the
+steady-state filter after the first period t (from MATLAB's no_more_missing_observations on)
+where `max(abs(K(:) - oldK)) <= riccati_tol` (K: the gains of the period's observations, each
+updated only when its forecast error variance exceeds `kalman_tol`; NaN before the first such
+update): from t + 1 the variance P of the state stays the predicted one of period t + 1 and only
+the means are filtered. The first period of the steady-state filter (`last + 1` if none) goes to
+`steady_state_start[]` when a `Ref{Int}` is given. `Z` is the selection matrix (observed
+variable × state), `H1` the diagonal of the variance of the measurement errors (a correlated one
+must be put in the state vector first), `a`, `P` the mean and variance of the state in period
+`start` (not modified),
 `data_pattern[t]` the observed rows in period t. An observation whose forecast error variance is
 at most `kalman_tol` is skipped; a negative one gives `loglik = NaN`. Returns the log likelihood
 of the periods after the first `presample` and `lik`, (last - start + 1) × ny: minus the log
@@ -135,7 +145,9 @@ function univariate_kalman_likelihood(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}
                                       T::AbstractMatrix{U}, R::AbstractMatrix{U}, Q::AbstractMatrix{U},
                                       a0::AbstractVector{U}, P0::AbstractMatrix{U}, start::Integer,
                                       last::Integer, presample::Integer, kalman_tol::Real,
-                                      data_pattern::AbstractVector{<:AbstractVector{<:Integer}}) where {U <: AbstractFloat, X <: Union{AbstractFloat, Missing}}
+                                      data_pattern::AbstractVector{<:AbstractVector{<:Integer}};
+                                      riccati_tol::Real = -1.0,
+                                      steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing) where {U <: AbstractFloat, X <: Union{AbstractFloat, Missing}}
     ny = size(Y, 1)
     smpl = last - start + 1
     QQ = R * Q * transpose(R)
@@ -143,6 +155,12 @@ function univariate_kalman_likelihood(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}
     P = Matrix{U}(P0)
     lik = zeros(U, smpl, ny)
     l2pi = log(2 * pi)
+    # MATLAB's switch to the steady-state filter: K = NaN(mm, pp), oldK = Inf
+    riccati = riccati_tol >= 0
+    K = riccati ? fill(U(NaN), size(T, 1), ny) : zeros(U, 0, 0)
+    oldK = riccati ? fill(U(Inf), size(T, 1), ny) : zeros(U, 0, 0)
+    no_more_missing = riccati ? no_more_missing_observations(data_pattern, ny, last) : 0
+    steady_state_start === nothing || (steady_state_start[] = last + 1)
     for t in start:last
         s = t - start + 1
         d_index = data_pattern[t]
@@ -154,6 +172,7 @@ function univariate_kalman_likelihood(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}
             Fi = dot(zi, PZ) + H1[j]
             if Fi > kalman_tol
                 Ki = PZ / Fi
+                riccati && t >= no_more_missing && (K[:, i] .= Ki)
                 lik[s, i] = log(Fi) + (prediction_error * prediction_error) / Fi + l2pi
                 a = a + Ki * prediction_error
                 P = P - PZ * transpose(Ki)
@@ -164,9 +183,45 @@ function univariate_kalman_likelihood(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}
         end
         a = T * a
         P = T * P * transpose(T) + QQ
+        if riccati && t >= no_more_missing && riccati_steady!(oldK, K, riccati_tol)
+            steady_state_start === nothing || (steady_state_start[] = t + 1)
+            univariate_kalman_likelihood_ss!(lik, Y, Z, H1, T, a, P, t + 1, last, start, kalman_tol)
+            break
+        end
     end
     lik .*= 0.5
     return (-sum(view(lik, (1 + presample):smpl, :)), lik)
+end
+
+# univariate_kalman_filter_ss.m (Dynare 7.2): periods first to last (every variable observed)
+# with the predicted variance P of period first, as the full filter left it (not symmetrised);
+# the gains are recomputed in each period from P; an observation whose forecast error variance
+# is at most kalman_tol is skipped (with no test of its sign). Fills lik[t - start + 1, :] (log
+# density times -2) and updates a.
+function univariate_kalman_likelihood_ss!(lik::AbstractMatrix{U}, Y::AbstractMatrix{X}, Z::AbstractMatrix{U},
+                                          H1::AbstractVector{U}, T::AbstractMatrix{U}, a::AbstractVector{U},
+                                          P::AbstractMatrix{U}, first::Integer, last::Integer, start::Integer,
+                                          kalman_tol::Real) where {U <: AbstractFloat, X <: Union{AbstractFloat, Missing}}
+    ny = size(Y, 1)
+    l2pi = log(2 * pi)
+    for t in first:last
+        s = t - start + 1
+        PP = P
+        for i in 1:ny
+            zi = Z[i, :]
+            prediction_error = Y[i, t] - dot(zi, a)
+            PPZ = PP * zi
+            Fi = dot(zi, PPZ) + H1[i]
+            if Fi > kalman_tol
+                Ki = PPZ / Fi
+                a = a + Ki * prediction_error
+                PP = PP - PPZ * transpose(Ki)
+                lik[s, i] = log(Fi) + prediction_error * prediction_error / Fi + l2pi
+            end
+        end
+        a = T * a
+    end
+    return nothing
 end
 
 """

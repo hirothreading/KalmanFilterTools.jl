@@ -28,6 +28,8 @@ struct KalmanLikelihoodWs{T, U} <: KalmanWs{T, U}
     # work arrays of the conditioning test (needs_conditioning_test)
     rcond_work::Vector{T}
     rcond_iwork::Vector{LinearAlgebra.BlasInt}
+    # the gain of the previous period, for the switch to the steady-state filter (riccati_tol)
+    oldK::Matrix{T}
 
     function KalmanLikelihoodWs{T, U}(ny::U, ns::U, np::U, nobs::U) where {T <: AbstractFloat, U <: Integer}
         csmall = Vector{T}(undef, ny)
@@ -59,7 +61,7 @@ struct KalmanLikelihoodWs{T, U} <: KalmanWs{T, U}
          new(csmall, Zsmall, iZsmall, RQ, QQ, v, F, cholF, cholH, LTcholH,
             iFv, a1, K, ZP, iFZ, PTmp, oldP, lik, cholHset, ystar,
             Zstar, Hstar, tmp_ns, PZi, kalman_tol, Vector{T}(undef, 3 * ny),
-            Vector{LinearAlgebra.BlasInt}(undef, ny))
+            Vector{LinearAlgebra.BlasInt}(undef, ny), Matrix{T}(undef, ny, ns))
     end
 end
 
@@ -78,12 +80,18 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            last::V,
                            presample::V,
                            ws::KalmanWs;
-                           kalman_tol::Union{Nothing, Real} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           kalman_tol::Union{Nothing, Real} = nothing,
+                           riccati_tol::Real = -1.0,
+                           steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
     @inbounds get_QQ!(ws.QQ, R, Q, ws.RQ)
     cholHset = false
+    # riccati_tol >= 0: MATLAB Dynare's switch to the steady-state filter (kalman_filter.m)
+    riccati = riccati_tol >= 0
+    riccati && fill!(riccati_oldK(ws), Inf)
+    steady_state_start === nothing || (steady_state_start[] = last + 1)
     t = start
     iy = (start - 1)*ny + 1
     @inbounds while t <= last
@@ -104,6 +112,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                 cholHset = true
             end
             ws.lik[t] = univariate_step!(Y, t, Z, H, T, ws.QQ, a, P, ws.kalman_tol, ws)
+            # no gain computed in this period: the next one can't be the last of the full filter
+            riccati && fill!(riccati_oldK(ws), Inf)
         else
             # iFv = inv(F)*v
             get_iFv!(ws.iFv, ws.cholF, ws.v)
@@ -114,6 +124,12 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             update_a!(a, ws.K, ws.v, ws.a1, T)
             # P = T*(P - K'*Z*P)*T'+ QQ
             update_P!(P, T, ws.QQ, ws.K, ws.ZP, ws.PTmp)
+            if riccati && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
+                # kalman_filter_ss.m from the next period: K, F of this period
+                steady_state_start === nothing || (steady_state_start[] = t + 1)
+                kalman_likelihood_ss!(Y, Z, T, a, t + 1, last, ws)
+                break
+            end
         end
         t += 1
     end
@@ -135,12 +151,21 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            presample::V,
                            ws::KalmanWs,
                            data_pattern::Vector{Vector{V}};
-                           kalman_tol::Union{Nothing, Real} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           kalman_tol::Union{Nothing, Real} = nothing,
+                           riccati_tol::Real = -1.0,
+                           steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
     @inbounds get_QQ!(ws.QQ, R, Q, ws.RQ)
     l2pi = log(2*pi)
+    # riccati_tol >= 0: MATLAB Dynare's switch to the steady-state filter
+    # (missing_observations_kalman_filter.m), tested from the first period without a missing
+    # observation that no missing observation follows
+    riccati = riccati_tol >= 0
+    no_more_missing = riccati ? no_more_missing_observations(data_pattern, ny, last) : 0
+    riccati && fill!(riccati_oldK(ws), Inf)
+    steady_state_start === nothing || (steady_state_start[] = last + 1)
     t = start
     iy = (start - 1)*ny + 1
     ncolZ = size(Z, 2)
@@ -185,6 +210,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                 cholHset = true
             end
             ws.lik[t] = ndata*l2pi + univariate_step!(Y, t, Z, H, T, ws.QQ, a, P, ws.kalman_tol, ws, pattern)
+            riccati && t >= no_more_missing && fill!(riccati_oldK(ws), Inf)
         else
             # iFv = inv(F)*v
             get_iFv!(viFv, vcholF, vv)
@@ -195,11 +221,94 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             update_a!(a, vK, vv, ws.a1, T)
             # P = T*(P - K'*Z*P)*T'+ QQ
             update_P!(P, T, ws.QQ, vK, vZP, ws.PTmp)
+            # from no_more_missing on, every variable is observed: vK is the whole of ws.K
+            if riccati && t >= no_more_missing && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
+                steady_state_start === nothing || (steady_state_start[] = t + 1)
+                kalman_likelihood_ss!(Y, Z, T, a, t + 1, last, ws, data_pattern)
+                break
+            end
         end
         t += 1
     end
     @inbounds vlik = view(ws.lik, start + presample:last)
     return @inbounds -0.5*sum(vlik)
+end
+
+# The switch to the steady-state Kalman filter of MATLAB Dynare 7.2 (matlab/kalman/likelihood/,
+# Dynare Team, GPL-3+). In kalman_filter.m, missing_observations_kalman_filter.m and
+# univariate_kalman_filter.m the full filter stops after the first period t (from
+# no_more_missing_observations on, with missing observations) where
+# `max(abs(K(:) - oldK)) <= riccati_tol`, oldK being the gain of the previous test (Inf before
+# the first one), and kalman_filter_ss.m or univariate_kalman_filter_ss.m runs periods t + 1 to
+# last with the last gain and forecast error variance. MATLAB's max skips NaN: a gain made only
+# of NaN compares as NaN, and `NaN > riccati_tol` is false (steady).
+
+# the work array of the previous gain
+riccati_oldK(ws::KalmanLikelihoodWs) = ws.oldK
+
+"""
+    riccati_steady!(oldK, K, riccati_tol) -> Bool
+
+MATLAB's `notsteady = max(abs(K(:) - oldK)) > riccati_tol` negated, with MATLAB's `max` (NaN
+skipped; NaN when every difference is NaN); then `oldK = K(:)` (copied into `oldK`).
+"""
+function riccati_steady!(oldK::AbstractArray{T}, K::AbstractArray{T}, riccati_tol::Real) where {T <: AbstractFloat}
+    # the largest non-NaN difference (a NaN difference fails `d > m`); -Inf if there is none,
+    # which compares as MATLAB's NaN does: not larger than riccati_tol (>= 0)
+    m = T(-Inf)
+    @inbounds @simd for i in eachindex(oldK, K)
+        d = abs(K[i] - oldK[i])
+        m = ifelse(d > m, d, m)
+        oldK[i] = K[i]
+    end
+    return !(m > riccati_tol)
+end
+
+# MATLAB's no_more_missing_observations (describe_missing_data.m): the period after the last one
+# with a missing observation (1 without missing observations)
+function no_more_missing_observations(data_pattern::AbstractVector, ny::Integer, last::Integer)
+    s = 1
+    for t in 1:min(last, length(data_pattern))
+        length(data_pattern[t]) < ny && (s = t + 1)
+    end
+    return s
+end
+
+# kalman_filter_ss.m: periods start to last with the gain ws.K and the Cholesky factor ws.cholF of
+# the forecast error variance of the last period of the full filter (every variable observed);
+# fills ws.lik (log det F + v'inv(F)v, plus ny*log(2π) with a data pattern, as the full filter
+# stores it) and updates a
+function kalman_likelihood_ss!(Y::AbstractMatrix{X}, Z::AbstractVecOrMat{W}, T::AbstractMatrix{U},
+                               a::AbstractVector{U}, start::Integer, last::Integer,
+                               ws::KalmanWs) where {U <: AbstractFloat, W <: Real, X <: Union{AbstractFloat, Missing}}
+    ny = size(Y, 1)
+    log_dF = log(det_from_cholesky(ws.cholF))
+    iy = (start - 1)*ny + 1
+    @inbounds for t in start:last
+        get_v!(ws.v, Y, Z, a, iy, ny)
+        iy += ny
+        get_iFv!(ws.iFv, ws.cholF, ws.v)
+        ws.lik[t] = log_dF + LinearAlgebra.dot(ws.v, ws.iFv)
+        update_a!(a, ws.K, ws.v, ws.a1, T)
+    end
+    return nothing
+end
+
+function kalman_likelihood_ss!(Y::AbstractMatrix{X}, Z::AbstractVecOrMat{W}, T::AbstractMatrix{U},
+                               a::AbstractVector{U}, start::Integer, last::Integer, ws::KalmanWs,
+                               data_pattern::AbstractVector) where {U <: AbstractFloat, W <: Real, X <: Union{AbstractFloat, Missing}}
+    ny = size(Y, 1)
+    l2pi = log(2*pi)
+    log_dF = log(det_from_cholesky(ws.cholF))
+    @inbounds for t in start:last
+        pattern = data_pattern[t]
+        vZsmall = get_vZsmall(ws.Zsmall, ws.iZsmall, Z, pattern, ny, ny)
+        get_v!(ws.v, Y, vZsmall, a, t, pattern)
+        get_iFv!(ws.iFv, ws.cholF, ws.v)
+        ws.lik[t] = ny*l2pi + log_dF + LinearAlgebra.dot(ws.v, ws.iFv)
+        update_a!(a, ws.K, ws.v, ws.a1, T)
+    end
+    return nothing
 end
 
 function kalman_likelihood_monitored(Y::AbstractMatrix{X},
