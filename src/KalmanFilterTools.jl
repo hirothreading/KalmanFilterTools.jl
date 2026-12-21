@@ -32,6 +32,11 @@ export diffuse_kalman_smoother!
 
 abstract type KalmanWs{T, U} end
 
+# thresholds on Finf and Fstar of the univariate steps of the diffuse Kalman filter
+# (diffuse_kalman_filter_init!) and smoother (diffuse_kalman_smoother_coda!): the smoother must
+# take the branch the filter took for each observation
+const UNIVARIATE_DIFFUSE_TOL = 1e-8
+
 include("kalman_base.jl")
 include("kalman_likelihood.jl")
 include("kalman_filter.jl")

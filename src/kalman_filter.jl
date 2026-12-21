@@ -336,8 +336,8 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
     vQ = view(Q, :, :, 1)
     get_QQ!(ws.QQ, vR, vQ, ws.RQ)
     l2pi = log(2*pi)
-    diffuse_kalman_tol = 1e-8
-    kalman_tol = 1e-8
+    diffuse_kalman_tol = UNIVARIATE_DIFFUSE_TOL
+    kalman_tol = UNIVARIATE_DIFFUSE_TOL
     cholHset = false
     while t <= last
         pattern = data_pattern[t]
@@ -427,7 +427,7 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
                                      vFstar,
                                      vZsmall,
                                      vPstar,
-                                     vH,
+                                     vvH,
                                      vK0,
                                      vK1,
                                      va,

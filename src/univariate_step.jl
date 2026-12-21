@@ -334,7 +334,7 @@ function extended_diffuse_univariate_step!(att, a1, Pinftt, Pinf1, Pstartt, Psta
         v = get_v!(ws.ystar, c, ws.Zstar, att, pattern[i])    
         vZPinf = view(ws.ZP, pattern[i], :)
         vZPstar = view(ws.ZPstar, pattern[i], :)
-        Fstar = get_Fstar!(Zi, Pstartt, H[i], vZPstar)
+        Fstar = get_Fstar!(Zi, Pstartt, H[i, i], vZPstar)
         Finf = get_Finf!(Zi, Pinftt, vZPinf)
     
         # Conduct check of rank
@@ -365,7 +365,8 @@ function extended_diffuse_univariate_step!(att, a1, Pinftt, Pinf1, Pstartt, Psta
             # do nothing as a_{t,i+1}=a_{t,i} and P_{t,i+1}=P_{t,i}, see
             # p. 157, DK (2012)
         end
-        ws.v[i] = v
+        # column t (ws.v[i] wrote in column 1 whatever the period): the smoother reads ws.v[:, t]
+        ws.v[i, t] = v
         ws.F[i, i, t] = Finf
         ws.Fstar[i, i, t] = Fstar
     end
@@ -379,6 +380,14 @@ function extended_diffuse_univariate_step!(att, a1, Pinftt, Pinf1, Pstartt, Psta
     return llik
 end
 
+# Smoother step of the univariate diffuse Kalman smoother for one period (observations processed
+# from the last to the first), ported from the diffuse part of the backward pass of
+# matlab/kalman/missing_DiffuseKalmanSmootherH3_Z.m (Dynare 7.2); KD (2000), eq. (25), DK (2012),
+# eq. 5.29. On entry r0_1, r1_1 hold r_{t,p_t} = T'*r_t and r1_{t,p_t} (and N0, N1, N2 hold
+# N_{t,p_t} = T'*N_t*T, ...); on exit r0, r1 (r0_1, r1_1) and N0, N1, N2 hold the values for
+# r_{t,0}. The filter (extended_diffuse_univariate_step!) stores K0 = Kinf/Finf (row i) and
+# K1 = (Kstar - Kinf*Fstar/Finf)/Finf when Finf > 0, K1 = Kstar/Fstar otherwise, so that
+# Linf = I - K0*Z_i and MATLAB's L0 = -K1*Z_i (Finf > 0), L_i = I - K1*Z_i (Finf = 0).
 function univariate_diffuse_smoother_step!(T::AbstractMatrix{W},
                                            Finf::AbstractMatrix{W},
                                            Fstar::AbstractMatrix{W},
@@ -401,69 +410,68 @@ function univariate_diffuse_smoother_step!(T::AbstractMatrix{W},
                                            ws::DiffuseKalmanSmootherWs) where {W <: AbstractFloat,  U <: Real}
     ny = size(Finf, 1)
     ns = size(L0, 1)
-    LL = I(ns)
     for i = ny: -1: 1
-        vZPinf = view(ws.ZP, i, :)
-        vZPstar = view(ws.ZPstar, i, :)
         vZ = view(Z, i, :)
         vK0 = view(K0, i, :)
         vK1 = view(K1, i, :)
         if Finf[i, i] > tol
             iFinf = 1/Finf[i, i]
-            # get_L0!(L0, K0, Z, Finf, i) 
+            # Linf = I - K0*Z_i (MATLAB's Linf), stored in L0
             copy!(L0, I(ns))
             ger!(-1.0, vK0, vZ, L0)
-            # get_L1!(L1, K0, K1, Finf, Fstar, Z, i)  
+            # MATLAB's L0 = (Kinf*Fstar/Finf - Kstar)*Z_i/Finf = -K1*Z_i, stored in L1
             fill!(L1, 0.0)
             ger!(-1.0, vK1, vZ, L1)
-            # compute r1_{t,i-1} first because it depends
-            # upon r0{t,i} 
-            # update_r1!(r1, r0, Z, v, Finv, L0, L1, i)
+            # r1_{t,i-1} = Z_i'*v_i/Finf + L0'*r0_{t,i} + Linf'*r1_{t,i}   (KD (2000), eq. (25))
             copy!(ws.tmp_ns, vZ)
             rmul!(ws.tmp_ns, v[i]*iFinf)
             mul!(ws.tmp_ns, transpose(L1), r0_1, 1.0, 1.0)
             mul!(ws.tmp_ns, transpose(L0), r1_1, 1.0, 1.0)
             copy!(r1, ws.tmp_ns)
-            #  r0(:,t) = Linf'*r0(:,t);   % KD (2000), eq. (25) for r_0
+            # r0_{t,i-1} = Linf'*r0_{t,i}   (KD (2000), eq. (25))
             mul!(r0, transpose(L0), r0_1)
-            # update_N2!(N2, viFZ, vFstar, L0, N2_1, N1_1,
-            #            L1, N0_1, vTmp, ws.PTmp)
+            # N2 = -Z_i'*Z_i*Fstar/Finf^2 + Linf'*N2*Linf + Linf'*N1*L0 + L0'*N1'*Linf + L0'*N0*L0
+            # (DK (2012), eq. 5.29), with the old N0, N1
             mul!(ws.PTmp, transpose(L0), N2)
-            mul!(ws.PTmp, transpose(L1), N1, 1.0, 1.0)
+            mul!(ws.PTmp, transpose(L1), transpose(N1), 1.0, 1.0)
             mul!(N2, ws.PTmp, L0)
             mul!(ws.PTmp, transpose(L0), N1)
             mul!(ws.PTmp, transpose(L1), N0, 1.0, 1.0)
             mul!(N2, ws.PTmp, L1, 1.0, 1.0)
-            ger!(Fstar[i]/(Finf[i,i]*Finf[i,i]),vZ, vZ, N2)
-            # update_N1!(N1, vZ, Finf, L0, N1, L1, N0, ws.PTmp)
+            ger!(-Fstar[i, i]*iFinf*iFinf, vZ, vZ, N2)
+            # N1 = Z_i'*Z_i/Finf + Linf'*N1*Linf + L0'*N0*Linf   (DK (2012), eq. 5.29)
             mul!(ws.PTmp, transpose(L0), N1)
             mul!(ws.PTmp, transpose(L1), N0, 1.0, 1.0)
             mul!(N1, ws.PTmp, L0)
             ger!(iFinf, vZ, vZ, N1)
-            # update_N0!(N0, L1, ws.PTmp)
+            # N0 = Linf'*N0*Linf
             mul!(ws.PTmp, transpose(L0), N0)
             mul!(N0, ws.PTmp, L0)
         elseif Fstar[i, i] > tol
             iFstar = 1/Fstar[i, i]
-            # get_L1!(L1, K0, K1, Finf, Fstar, Z, i)  
+            # L_i = I - Kstar*Z_i/Fstar = I - K1*Z_i, stored in L1
             copy!(L1, I(ns))
             ger!(-1.0, vK1, vZ, L1)
-            #  r0(:,t) = Z'_t*iFinf)t*v_t  + Linf'*r0(:,t)
+            # r0_{t,i-1} = Z_i'*v_i/Fstar + L_i'*r0_{t,i}; r1 unchanged
             copy!(ws.tmp_ns, vZ)
             rmul!(ws.tmp_ns, v[i]*iFstar)
             mul!(ws.tmp_ns, transpose(L1), r0_1, 1.0, 1.0)
             copy!(r0, ws.tmp_ns)
             copy!(r1, r1_1)
-            # update_N0!(N0, L1, ws.PTmp)
+            # N0 = Z_i'*Z_i/Fstar + L_i'*N0*L_i; N1, N2 unchanged
             mul!(ws.PTmp, transpose(L1), N0)
-            mul!(N0, ws.PTmp, L0)
+            mul!(N0, ws.PTmp, L1)
             ger!(iFstar, vZ, vZ, N0)
+        else
+            copy!(r0, r0_1)
+            copy!(r1, r1_1)
         end
         copy!(r0_1, r0)
         copy!(r1_1, r1)
     end 
 end
-            
+
+# The same without the N matrices (no variances of the smoothed variables or shocks)
 function univariate_diffuse_smoother_step!(T::AbstractMatrix{W},
                                            Finf::AbstractMatrix{W},
                                            Fstar::AbstractMatrix{W},
@@ -481,56 +489,32 @@ function univariate_diffuse_smoother_step!(T::AbstractMatrix{W},
                                            ws::DiffuseKalmanSmootherWs) where {W <: AbstractFloat,
                                                                                U <: Real}
     ny = size(Finf, 1)
-    ns = size(L0, 1)
-    for i = 1: ny
+    for i = ny: -1: 1
+        vZ = view(Z, i, :)
+        vK0 = view(K0, i, :)
+        vK1 = view(K1, i, :)
         if Finf[i, i] > tol
-            iFinf = 1/Finf[i,i]
-            # get_L1!(L1, K0, Z, Finf, i) 
-            copy!(L1,I(ns))
-            vK0 = view(K0, :, i)
-            vZ = view(Z, i, :)
-            ger!(-iFinf, vK0, vZ, L1)
-            # get_L0!(L0, K0, K1, Finf, Fstar, Z, i)  
-            fill!(L0, 0.0)
-            vFstar = view(Fstar, i, :)
-            lmul!(Fstar[i]*Finf, vK0)
-            vK0 .-= vK1
-            ger!(1.0, vK1, vZ, L0) 
-            # update_r1!(r1, r0, Z, v, Finv, L0, L1, i)
-            r1 .= vZ
-            rmul!(r1, v[i]*iFinf)
-            mul!(r1, transpose(L0), r1, 1.0, 1.0)
-            mul!(r1, transpose(L1), r1, 1.0, 1.0)
-            #  r0(:,t) = Linf'*r0(:,t);   % KD (2000), eq. (25) for r_0
-            copy!(ws.tmp_ns, r0)
-            mul!(r0, transpose(L0), ws.tmp_ns)
+            # r1_{t,i-1} = Z_i'*v_i/Finf + L0'*r0_{t,i} + Linf'*r1_{t,i}, with Linf = I - K0*Z_i,
+            # L0 = -K1*Z_i;  r0_{t,i-1} = Linf'*r0_{t,i}   (KD (2000), eq. (25))
+            k1r0 = dot(vK1, r0_1)
+            k0r1 = dot(vK0, r1_1)
+            k0r0 = dot(vK0, r0_1)
+            @inbounds for j in eachindex(r1)
+                r1[j] = vZ[j]*(v[i]/Finf[i, i] - k1r0 - k0r1) + r1_1[j]
+                r0[j] = r0_1[j] - vZ[j]*k0r0
+            end
         elseif Fstar[i, i] > tol
-            iFstar = 1/Fstar[i,i]
-            # get_L1!(L1, K1, Z, Fstar, i)
-            copy!(L1, I(ny))
-            vK1 = view(K1, :, i)
-            vZ = view(Z, i, :)
-            ger!(-1.0, iFstar, vK1, vZ)
-            # update_r0!(r0, Z, Fstar, v, L1, i)
-            r0 .= vZ
-            rmul!(r0, v[i]*iFstar)
-            mul!(r0, transpose(L1), r0_1, 1.0, 1.0)
+            # r0_{t,i-1} = Z_i'*v_i/Fstar + L_i'*r0_{t,i}, L_i = I - K1*Z_i; r1 unchanged
+            k1r0 = dot(vK1, r0_1)
+            @inbounds for j in eachindex(r0)
+                r0[j] = r0_1[j] + vZ[j]*(v[i]/Fstar[i, i] - k1r0)
+            end
+            copy!(r1, r1_1)
+        else
+            copy!(r0, r0_1)
+            copy!(r1, r1_1)
         end
         copy!(r0_1, r0)
         copy!(r1_1, r1)
     end
-    #=
-    copy!(ws.tmp_ns, r0)
-    mul!(r0, transpose(T), ws.tmp_ns)
-    copy!(ws.tmp_ns, r1)
-    mul!(r1, transpose(T), ws.tmp_ns)
-    mul!(ws.PTmp, transpose(T), N0)
-    mul!(N0, ws.PTmp, T)
-    mul!(ws.PTmp, transpose(T), N1)
-    mul!(N1, ws.PTmp, T)
-    mul!(ws.PTmp, transpose(T), N2)
-    mul!(N2, ws.PTmp, T)
-    =#
 end
-            
-            

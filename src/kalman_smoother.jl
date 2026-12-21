@@ -422,46 +422,19 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
         viFv = view(ws.iFv, 1:ndata, t)
 
         if isnan(vcholF[1])
+            # univariate step (Finf singular), ported from the diffuse part of the backward pass of
+            # matlab/kalman/missing_DiffuseKalmanSmootherH3_Z.m (Dynare 7.2). On entry r0_1, r1_1,
+            # N0_1, N1_1, N2_1 hold r_t, r1_t, N_t, ... in the notation of DK (2012), section 5.3
+            # (the values after the observations of period t + 1 have been processed: r_{t+1,0} of
+            # the univariate recursion, MATLAB's r0(:,t+1)), as the multivariate branch below and
+            # kalman_smoother! leave them.
             vFinf =view(ws.F, 1:ndata, 1:ndata, t)
             vFstar =view(ws.Fstar, 1:ndata, 1:ndata, t)
-            if t == last
-                copy!(ws.tmp_ns, r0_1)
-                mul!(r0_1, transpose(T), ws.tmp_ns)
-            end
-            if (length(Valpha) > 0 ||
-                length(Vepsilon) > 0 ||
-                length(Veta) > 0)
-                univariate_diffuse_smoother_step!(vT, vFinf, vFstar,
-                                                  vK0, vK,
-                                                  L0, L1, N0, N1, N2,
-                                                  r0, r1, r0_1, r1_1, vv, vZsmall, vPinf, vPstar,
-                                                  ws.kalman_tol, ws)
-            else
-                univariate_diffuse_smoother_step!(vT, vFinf, vFstar,
-                                                  vK0, vK,
-                                                  L0, L1, r0, r1, r0_1, r1_1, vv,
-                                                  vZsmall, ws.kalman_tol,
-                                                  ws)
-            end
-            if length(epsilonh) > 0
-                vepsilonh = view(epsilonh, pattern, t)
-                # epsilon_t = -H_t*K0*r0_t         (DK p. 135)
-                vtmp1 = view(ws.tmp_ny, 1:ndata)
-                get_epsilonh!(vepsilonh, vH, transpose(vK0), r0_1, vtmp1)
-                if length(Vepsilon) > 0
-                    vVepsilon = view(Vepsilon, pattern, pattern,t)
-                    vTmp = view(ws.tmp_ny_ns, 1:ndata, :) 
-                    # D_t = K0_t'*N0_t*K0_t    (DK p. 135)
-                    vD = view(ws.D, 1:ndata, 1:ndata)
-                    get_D!(vD, transpose(vK),  N0_1, vTmp)
-                    # Vepsilon_t = H - H*D_t*H         (DK p. 135)
-                    vTmp = view(ws.tmp_ny_ny, 1:ndata, 1:ndata)
-                    get_Vepsilon!(vVepsilon, vH, vD, vTmp)
-                end
-            end
+            needN = (length(Valpha) > 0 || length(Vepsilon) > 0 || length(Veta) > 0)
             if length(etah) > 0
                 vetah = view(etah, :, t)
-                # eta_t = Q*R'*r0_t                    (DK p. 135)
+                # eta_t = Q*R'*r_t, before the T' premultiplication (DK p. 135; MATLAB:
+                # etahat(:,t+1) = QRt*r0(:,t+1))
                 get_etah!(vetah, vQ, vR, r0_1, ws.tmp_np)
                 if length(Veta) > 0
                     vVeta = view(Veta, :, :, t)
@@ -469,11 +442,45 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
                     get_Veta!(vVeta, vQ, vR, N0_1, ws.RQ, ws.tmp_ns_np)
                 end
             end
-
+            # r_{t,p_t} = T'*r_t, N_{t,p_t} = T'*N_t*T (KD (2000), below eq. (25))
+            copy!(ws.tmp_ns, r0_1)
+            mul!(r0_1, transpose(vT), ws.tmp_ns)
+            copy!(ws.tmp_ns, r1_1)
+            mul!(r1_1, transpose(vT), ws.tmp_ns)
+            # an observation with Finf = Fstar = 0 leaves r unchanged
+            copy!(r0, r0_1)
+            copy!(r1, r1_1)
+            if needN
+                mul!(ws.PTmp, transpose(vT), N0_1)
+                mul!(N0, ws.PTmp, vT)
+                mul!(ws.PTmp, transpose(vT), N1_1)
+                mul!(N1, ws.PTmp, vT)
+                mul!(ws.PTmp, transpose(vT), N2_1)
+                mul!(N2, ws.PTmp, vT)
+                univariate_diffuse_smoother_step!(vT, vFinf, vFstar,
+                                                  vK0, vK,
+                                                  L0, L1, N0, N1, N2,
+                                                  r0, r1, r0_1, r1_1, vv, vZsmall, vPinf, vPstar,
+                                                  UNIVARIATE_DIFFUSE_TOL, ws)
+            else
+                univariate_diffuse_smoother_step!(vT, vFinf, vFstar,
+                                                  vK0, vK,
+                                                  L0, L1, r0, r1, r0_1, r1_1, vv,
+                                                  vZsmall, UNIVARIATE_DIFFUSE_TOL,
+                                                  ws)
+            end
+            # r0, r1, N0, N1, N2 now hold r_{t,0} = r_{t-1}, ... 
             if length(alphah) > 0
                 valphah = view(alphah, :, t)
                 # alphah_t = a_t + Pstar_t*r0_{t-1} + Pinf_t*r1_{t-1}     (DK 5.24)
                 get_alphah!(valphah, va, vPstar, vPinf, r0, r1)
+                if length(epsilonh) > 0
+                    # MATLAB (missing_DiffuseKalmanSmootherH3_Z.m): epsilonhat = Y - Z*alphahat
+                    vepsilonh = view(epsilonh, pattern, t)
+                    for (k, j) in enumerate(pattern)
+                        vepsilonh[k] = Y[j, t] - vc[j] - dot(view(vZsmall, k, :), valphah)
+                    end
+                end
             end
 
             if length(Valpha) > 0
@@ -485,16 +492,13 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
                 get_Valpha!(vValpha, vPstar, vPinf,
                             N0, N1, N2, ws.PTmp)
             end
-            if t > start
-                mul!(r0_1, transpose(vT), r0)
-                mul!(r1_1, transpose(vT), r1)
-                mul!(ws.PTmp, transpose(vT), N0)
-                mul!(N0_1, ws.PTmp, vT)
-                mul!(ws.PTmp, transpose(vT), N1)
-                mul!(N1_1, ws.PTmp, vT)
-                mul!(ws.PTmp, transpose(vT), N2)
-                mul!(N2_1, ws.PTmp, vT)
-            end 
+            copy!(r0_1, r0)
+            copy!(r1_1, r1)
+            if needN
+                copy!(N0_1, N0)
+                copy!(N1_1, N1)
+                copy!(N2_1, N2)
+            end
         else
             if isnan(vcholF[1])
                 @views viFv .= qr(ws.F[:,:,t], Val(true))\vv
