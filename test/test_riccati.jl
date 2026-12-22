@@ -12,8 +12,11 @@ pseudo3(n, m, s) = [sin(1.3 * i + 2.9 * j + s) + 0.4 * cos(2.3 * i * j + s) for 
 matlab_max(x) = (y = filter(!isnan, x); isempty(y) ? NaN : maximum(y))
 
 # kalman_filter.m / missing_observations_kalman_filter.m and kalman_filter_ss.m: minus twice the
-# log density of each period (with the constant) and the first period of the steady-state filter
-function ref_multivariate(Y, pattern, Z, H, T, R, Q, a, P, riccati_tol)
+# log density of each period (with the constant) and the first period of the steady-state filter.
+# With kalman_tol, MATLAB's test of F: where rcond(F) < kalman_tol (and F rescaled by its diagonal is
+# well conditioned, as in every case here) F is inverted rescaled
+# (rescale_prediction_error_covariance)
+function ref_multivariate(Y, pattern, Z, H, T, R, Q, a, P, riccati_tol; kalman_tol = nothing)
     ny, nobs = size(Y)
     QQ = R * Q * R'
     nmmo = 1
@@ -36,8 +39,15 @@ function ref_multivariate(Y, pattern, Z, H, T, R, Q, a, P, riccati_tol)
             z = Z[d, :]
             v = Y[d, t] - z * a
             F = z * P * z' + H[d, d]
-            log_dF = log(det(F))
-            iF = inv(F)
+            if kalman_tol !== nothing && KalmanFilterTools.matlab_rcond(F) < kalman_tol
+                sig = sqrt.(diag(F))
+                @assert all(diag(F) .>= kalman_tol) && KalmanFilterTools.matlab_rcond(F ./ (sig * sig')) >= kalman_tol
+                log_dF = log(det(F ./ (sig * sig'))) + 2 * sum(log.(sig))
+                iF = inv(F ./ (sig * sig')) ./ (sig * sig')
+            else
+                log_dF = log(det(F))
+                iF = inv(F)
+            end
             lik[t] = log_dF + v' * iF * v + length(d) * log(2π)
             K = P * z' * iF
             P = T * (P - K * z * P) * T' + QQ
@@ -237,11 +247,51 @@ end
         @test oldK == [1.0 5.0; 2.5 1.0]
     end
 
+    @testset "badly scaled F, riccati_tol = $tol" for tol in (-1.0, 1e-4, 1e-6)
+        # the second observable times 1e8: rcond(F) about 1e-16, F rescaled well conditioned. MATLAB's
+        # kalman_filter.m inverts F rescaled and tests the gain in every period; until 0.1.12-DEV
+        # kalman_likelihood took a per-period univariate step there (rcond of the Cholesky factor
+        # below 1e-12): no gain, no switch
+        s = 1e8
+        D = Diagonal([1.0, s])
+        Ys, Zs, Hs = D * Y, D * Z, D * H * D
+        Yms = Matrix{Union{Missing, Float64}}(D * coalesce.(Ym, 0.0))
+        for t in 1:nobs, i in 1:ny
+            ismissing(Ym[i, t]) && (Yms[i, t] = missing)
+        end
+        F1 = Zs * P0 * Zs' + Hs
+        @test KalmanFilterTools.matlab_rcond(F1) < 1e-14
+        @test KalmanFilterTools.rcond(Matrix(cholesky(Symmetric(F1)).U)) < 1e-12
+        for (YY, pat) in ((Ys, full), (Yms, gaps))
+            ws = KalmanLikelihoodWs(ny, ns, 2, nobs)
+            r = Ref(0)
+            ll = YY === Ys ?
+                 kalman_likelihood(YY, Zs, Hs, T, R, Q, zeros(ns), copy(P0), 1, nobs, 0, ws;
+                                   kalman_tol = 1e-10, riccati_tol = tol, steady_state_start = r) :
+                 kalman_likelihood(YY, Zs, Hs, T, R, Q, zeros(ns), copy(P0), 1, nobs, 0, ws, pat;
+                                   kalman_tol = 1e-10, riccati_tol = tol, steady_state_start = r)
+            lik_ref, t_ref = ref_multivariate(YY, pat, Zs, Hs, T, R, Q, zeros(ns), copy(P0), tol; kalman_tol = 1e-10)
+            @test r[] == (tol < 0 ? nobs + 1 : t_ref)
+            tol < 0 || @test r[] <= nobs
+            lik = YY === Ys ? ws.lik .+ ny * log(2π) : ws.lik
+            @test rel(lik, lik_ref) < 1e-11
+            @test ll ≈ -0.5 * sum(lik_ref) rtol = 1e-12
+        end
+    end
+
     @testset "no allocation in the steady-state periods" begin
         ws = KalmanLikelihoodWs(ny, ns, 2, nobs)
         f(ws, tol) = kalman_likelihood(Y, Z, H, T, R, Q, zeros(ns), copy(P0), 1, nobs, 0, ws; kalman_tol = 1e-10,
                                        riccati_tol = tol)
         f(ws, 1e-6); f(ws, -1.0)
         @test @allocated(f(ws, 1e-6)) <= @allocated(f(ws, -1.0))
+        # nor with a badly scaled F (there MATLAB's exact conditioning test, badly_conditioned_F, runs in
+        # every period and allocates, with or without the switch, as before 0.1.12-DEV)
+        D = Diagonal([1.0, 1e8])
+        Ys, Zs, Hs = D * Y, D * Z, D * H * D
+        g(ws, tol) = kalman_likelihood(Ys, Zs, Hs, T, R, Q, zeros(ns), copy(P0), 1, nobs, 0, ws; kalman_tol = 1e-10,
+                                       riccati_tol = tol)
+        g(ws, 1e-6); g(ws, -1.0)
+        @test @allocated(g(ws, 1e-6)) <= @allocated(g(ws, -1.0))
     end
 end

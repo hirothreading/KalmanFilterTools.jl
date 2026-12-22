@@ -1,3 +1,13 @@
+0.1.12-DEV
+==========
+- kalman_likelihood(...; kalman_tol), both methods: past MATLAB's test of F (badly_conditioned_F),
+  every period gets the multivariate step, as kalman_filter.m and missing_observations_kalman_filter.m
+  do (with rcond(F) < kalman_tol MATLAB inverts F rescaled by its diagonal; the Cholesky factor gives
+  the same step up to rounding). Until now a period whose Cholesky factor had a squared diagonal ratio
+  below 1e-12 (1e-10 with missing observations) took a univariate step instead: no gain, so with
+  riccati_tol the switch to the steady-state filter never came where F is badly scaled. The
+  univariate step stays for a failed factorization, and without kalman_tol nothing changes.
+
 0.1.10-DEV
 ==========
 - kalman_likelihood(...; kalman_tol): the exact (LU) conditioning test runs only where a rigorous

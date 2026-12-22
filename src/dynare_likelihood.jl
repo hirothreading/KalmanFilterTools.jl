@@ -102,7 +102,8 @@ The test of matlab/kalman/likelihood/kalman_filter.m (Dynare 7.2,
 conditioned if `rcond(F) < kalman_tol` and, after scaling by its standard deviations, a diagonal
 element is below `kalman_tol` or the reciprocal condition number of the scaled matrix is below
 `kalman_tol`. (MATLAB then rescales `F` when only the first test fails; the multivariate step is
-the same up to rounding.)
+the same up to rounding, and kalman_likelihood makes it from the Cholesky factor whatever the
+scaling of `F`.)
 """
 function badly_conditioned_F(F::AbstractMatrix{T}, kalman_tol::Real) where {T <: AbstractFloat}
     n = size(F, 1)

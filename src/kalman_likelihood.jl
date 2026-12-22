@@ -105,7 +105,11 @@ function kalman_likelihood(Y::AbstractMatrix{X},
         # filter, -Inf is returned (MATLAB's LIK = Inf) and the caller decides what to do
         kalman_tol !== nothing && needs_conditioning_test(ws.F, ws.cholF, info, kalman_tol, ws) &&
             badly_conditioned_F(ws.F, kalman_tol) && return U(-Inf)
-        if info != 0 || rcond(ws.cholF) < 1e-12
+        # Past MATLAB's test, kalman_filter.m makes the multivariate step whatever the scaling of F
+        # (with rcond(F) < kalman_tol it inverts F rescaled by its diagonal), computes the gain and
+        # makes the switch test: with kalman_tol, the multivariate step from the Cholesky factor
+        # (which is invariant to that rescaling), unless the factorization failed
+        if info != 0 || (kalman_tol === nothing && rcond(ws.cholF) < 1e-12)
             # F is near singular
             if !cholHset
                 get_cholF!(ws.cholH, H)
@@ -203,7 +207,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
         # with kalman_tol: MATLAB Dynare's test (missing_observations_kalman_filter.m)
         kalman_tol !== nothing && needs_conditioning_test(vF, vcholF, info, kalman_tol, ws) &&
             badly_conditioned_F(vF, kalman_tol) && return U(-Inf)
-        if info != 0 || rcond(vcholF) < 1e-10
+        # as above: past MATLAB's test, the multivariate step (missing_observations_kalman_filter.m)
+        if info != 0 || (kalman_tol === nothing && rcond(vcholF) < 1e-10)
             # F is near singular
             if !cholHset
                 get_cholF!(vcholH, vH)
