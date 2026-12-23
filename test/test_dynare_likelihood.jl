@@ -50,6 +50,70 @@ pseudo2(n, m, s) = [sin(1.3 * i + 2.9 * j + s) + 0.4 * cos(2.3 * i * j + s) for 
         @test KalmanFilterTools.badly_conditioned_F([1.0 1.0; 1.0 1.0], 1e-10)
         @test !KalmanFilterTools.badly_conditioned_F([1.0 0.2; 0.2 1.0], 1e-10)
     end
+    @testset "indefinite forecast error variance" begin
+        # MATLAB Dynare 7.2 (kalman_filter.m) takes log(det(F)) and inv(F) whatever the signs of the
+        # eigenvalues of F. Against the recursion written with complex logarithms:
+        # each period's density, minus twice, without the constant
+        function complex_filter(Y, Z, H, start_at)
+            a = zeros(3)
+            P = copy(P0)
+            lik = zeros(ComplexF64, nobs)
+            for t in 1:nobs
+                i = findall(!ismissing, Y[:, t])
+                z = Z[i, :]
+                v = Vector{Float64}(Y[i, t]) - z * a
+                F = z * P * z' + H[i, i]
+                lik[t] = isempty(i) ? 0 : log(complex(det(F))) + dot(v, F \ v) + length(i) * log(2π)
+                K = P * z' / F
+                a = T * (a + K * v)
+                P = T * (P - K * z * P) * T' + QQ
+            end
+            return -0.5 * sum(lik[start_at:end])
+        end
+        Ym = Matrix{Union{Missing, Float64}}(Y)
+        Ym[1, 3] = missing
+        Ym[:, 7] .= missing
+        patternm = [findall(!ismissing, Ym[:, t]) for t in 1:nobs]
+        # variances of the measurement errors: one, two negative eigenvalues of F, and positive definite
+        for (h, one) in (([-20.0, 0.2], true), ([-200.0, -90.0], false), ([0.1, 0.2], false)), presample in (0, 10)
+            Hn = Matrix(Diagonal(h))
+            for riccati_tol in (-1.0, 1e-14)
+                flag = Ref(true)
+                ws = KalmanLikelihoodWs(2, 3, 3, nobs)
+                ref = complex_filter(Y, Z, Hn, presample + 1)
+                ll = kalman_likelihood(Y, Z, Hn, T, R, Q, zeros(3), copy(P0), 1, nobs, presample, ws; kalman_tol = 1e-10,
+                                       riccati_tol = riccati_tol, complex_likelihood = flag)
+                @test flag[] == (imag(ref) != 0) == one
+                @test ll ≈ real(ref) rtol = 1e-10
+                # with missing observations (one observed variable with a negative variance: complex)
+                ref = complex_filter(Ym, Z, Hn, presample + 1)
+                flag = Ref(true)
+                ll = kalman_likelihood(Ym, Z, Hn, T, R, Q, zeros(3), copy(P0), 1, nobs, presample, ws, patternm; kalman_tol = 1e-10,
+                                       riccati_tol = riccati_tol, complex_likelihood = flag)
+                @test flag[] == (imag(ref) != 0)
+                @test ll ≈ real(ref) rtol = 1e-10
+            end
+        end
+        # a selection vector for Z
+        z = [1, 2]
+        Zs = [1.0 0 0; 0 1 0]
+        Hn = Matrix(Diagonal([-200.0, -90.0]))
+        flag = Ref(false)
+        ws = KalmanLikelihoodWs(2, 3, 3, nobs)
+        @test kalman_likelihood(Y, z, Hn, T, R, Q, zeros(3), copy(P0), 1, nobs, 0, ws; kalman_tol = 1e-10, complex_likelihood = flag) ≈
+              kalman_likelihood(Y, Zs, Hn, T, R, Q, zeros(3), copy(P0), 1, nobs, 0, ws; kalman_tol = 1e-10, complex_likelihood = flag)
+        @test !flag[]
+        # without the flag, a negative determinant is an error, as before
+        @test_throws DomainError kalman_likelihood(Y, Z, Matrix(Diagonal([-20.0, 0.2])), T, R, Q, zeros(3), copy(P0), 1, nobs, 0, ws;
+                                                   kalman_tol = 1e-10)
+        # badly scaled and indefinite: the determinant of F divided by its standard deviations
+        F = [1e12 0.1 0.1; 0.1 0.06 0.03; 0.1 0.03 0.01]
+        ld, negative, iF = KalmanFilterTools.indefinite_F(F, 1e-10)
+        @test negative
+        @test ld ≈ log(abs(det(big.(F)))) rtol = 1e-10
+        @test iF ≈ inv(big.(F)) rtol = 1e-8
+        @test isnan(KalmanFilterTools.indefinite_F([NaN 0.0; 0.0 1.0], 1e-10)[1])
+    end
     @testset "certificate of the conditioning test" begin
         # needs_conditioning_test may skip the exact test only where MATLAB's rcond(F) >= kalman_tol:
         # symmetric positive definite matrices of sizes 1 to 7 with condition numbers from 1 to 1e14

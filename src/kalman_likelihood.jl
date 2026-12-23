@@ -67,7 +67,10 @@ end
 
 KalmanLikelihoodWs(ny, ns, np, nobs) = KalmanLikelihoodWs{Float64, Int64}(ny, ns, np, nobs)
 
-# Z can be either a matrix or a selection vector
+# Z can be either a matrix or a selection vector. With kalman_tol, `complex_likelihood[]` (a Ref{Bool}) tells
+# whether MATLAB's likelihood is a complex number: some period after the presample has a forecast error
+# variance with a negative determinant (indefinite_F below); the value returned is then its real part.
+# Without the Ref such a period is a DomainError. Meaningless where -Inf is returned.
 function kalman_likelihood(Y::AbstractMatrix{X},
                            Z::AbstractVecOrMat{W},
                            H::AbstractMatrix{U},
@@ -82,7 +85,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            ws::KalmanWs;
                            kalman_tol::Union{Nothing, Real} = nothing,
                            riccati_tol::Real = -1.0,
-                           steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing,
+                           complex_likelihood::Union{Nothing, Base.RefValue{Bool}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
@@ -92,6 +96,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     riccati = riccati_tol >= 0
     riccati && fill!(riccati_oldK(ws), Inf)
     steady_state_start === nothing || (steady_state_start[] = last + 1)
+    complex_likelihood === nothing || (complex_likelihood[] = false)
     t = start
     iy = (start - 1)*ny + 1
     @inbounds while t <= last
@@ -108,8 +113,19 @@ function kalman_likelihood(Y::AbstractMatrix{X},
         # Past MATLAB's test, kalman_filter.m makes the multivariate step whatever the scaling of F
         # (with rcond(F) < kalman_tol it inverts F rescaled by its diagonal), computes the gain and
         # makes the switch test: with kalman_tol, the multivariate step from the Cholesky factor
-        # (which is invariant to that rescaling), unless the factorization failed
-        if info != 0 || (kalman_tol === nothing && rcond(ws.cholF) < 1e-12)
+        # (which is invariant to that rescaling), or, where the factorization failed, from the LU
+        # factors of the indefinite F
+        if info != 0 && kalman_tol !== nothing
+            log_dF, negative, iF = indefinite_F(ws.F, kalman_tol)
+            negative && t >= start + presample && negative_determinant!(complex_likelihood)
+            ws.lik[t] = log_dF + indefinite_step!(a, P, Z, T, iF, ws.v, ws.ZP, ws.K, ws)
+            if riccati && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
+                steady_state_start === nothing || (steady_state_start[] = t + 1)
+                negative && last >= max(t + 1, start + presample) && negative_determinant!(complex_likelihood)
+                indefinite_likelihood_ss!(Y, Z, T, a, t + 1, last, ws, log_dF, iF)
+                break
+            end
+        elseif info != 0 || (kalman_tol === nothing && rcond(ws.cholF) < 1e-12)
             # F is near singular
             if !cholHset
                 get_cholF!(ws.cholH, H)
@@ -157,7 +173,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            data_pattern::Vector{Vector{V}};
                            kalman_tol::Union{Nothing, Real} = nothing,
                            riccati_tol::Real = -1.0,
-                           steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing,
+                           complex_likelihood::Union{Nothing, Base.RefValue{Bool}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
@@ -170,6 +187,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     no_more_missing = riccati ? no_more_missing_observations(data_pattern, ny, last) : 0
     riccati && fill!(riccati_oldK(ws), Inf)
     steady_state_start === nothing || (steady_state_start[] = last + 1)
+    complex_likelihood === nothing || (complex_likelihood[] = false)
     t = start
     iy = (start - 1)*ny + 1
     ncolZ = size(Z, 2)
@@ -208,7 +226,17 @@ function kalman_likelihood(Y::AbstractMatrix{X},
         kalman_tol !== nothing && needs_conditioning_test(vF, vcholF, info, kalman_tol, ws) &&
             badly_conditioned_F(vF, kalman_tol) && return U(-Inf)
         # as above: past MATLAB's test, the multivariate step (missing_observations_kalman_filter.m)
-        if info != 0 || (kalman_tol === nothing && rcond(vcholF) < 1e-10)
+        if info != 0 && kalman_tol !== nothing
+            log_dF, negative, iF = indefinite_F(vF, kalman_tol)
+            negative && t >= start + presample && negative_determinant!(complex_likelihood)
+            ws.lik[t] = ndata*l2pi + log_dF + indefinite_step!(a, P, vZsmall, T, iF, vv, vZP, vK, ws)
+            if riccati && t >= no_more_missing && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
+                steady_state_start === nothing || (steady_state_start[] = t + 1)
+                negative && last >= max(t + 1, start + presample) && negative_determinant!(complex_likelihood)
+                indefinite_likelihood_ss!(Y, Z, T, a, t + 1, last, ws, ny*l2pi + log_dF, iF)
+                break
+            end
+        elseif info != 0 || (kalman_tol === nothing && rcond(vcholF) < 1e-10)
             # F is near singular
             if !cholHset
                 get_cholF!(vcholH, vH)
@@ -237,6 +265,67 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     end
     @inbounds vlik = view(ws.lik, start + presample:last)
     return @inbounds -0.5*sum(vlik)
+end
+
+# A forecast error variance F that is not positive definite (its Cholesky decomposition fails) but
+# passes the test of its conditioning. MATLAB Dynare 7.2 (matlab/kalman/likelihood/kalman_filter.m,
+# missing_observations_kalman_filter.m, kalman_filter_ss.m, Dynare Team, GPL-3+) has no test of
+# definiteness: the period's density is log(det(F)) + v'*inv(F)*v, and the state is updated with
+# inv(F), whatever the signs of the eigenvalues. With an even number of negative eigenvalues det(F) is
+# positive and the density is a real number; with an odd number log(det(F)) = log|det(F)| + iπ:
+# the likelihood is complex if such a period is after the presample (each adds iπ/2 to MATLAB's LIK),
+# the state remaining real. Only the periods with a failed decomposition come here.
+
+"""
+    indefinite_F(F, kalman_tol) -> (log|det(F)|, det(F) < 0, inv(F))
+
+The determinant (from the LU decomposition, as MATLAB's `det`) and the inverse of a forecast error
+variance that is not positive definite, computed on `F` divided by its standard deviations where
+`rcond(F) < kalman_tol`, as kalman_filter.m does (`badly_conditioned_F` has then checked that the
+variances are positive). NaN for an `F` that is not finite.
+"""
+function indefinite_F(F::AbstractMatrix{T}, kalman_tol::Real) where {T <: AbstractFloat}
+    n = size(F, 1)
+    all(isfinite, F) || return T(NaN), false, fill(T(NaN), n, n)
+    if matlab_rcond(F) < kalman_tol
+        sig = sqrt.(diag(F))
+        S = sig * transpose(sig)
+        LU = lu(F ./ S; check = false)
+        d = det(LU)
+        return log(abs(d)) + 2 * sum(log, sig), d < 0, inv(LU) ./ S
+    end
+    LU = lu(Matrix{T}(F); check = false)
+    d = det(LU)
+    return log(abs(d)), d < 0, inv(LU)
+end
+
+# the caller asked for the flag: set it; otherwise the logarithm of a negative number is an error
+negative_determinant!(flag::Base.RefValue{Bool}) = (flag[] = true)
+negative_determinant!(::Nothing) =
+    throw(DomainError(-1.0, "the forecast error variance has a negative determinant: the likelihood is complex"))
+
+# K = P*Z'*inv(F) (its transpose in ws.K), a = T*(a + K*v), P = T*(P - K*Z*P)*T' + QQ; returns v'*inv(F)*v
+function indefinite_step!(a, P, Z, T, iF, v, ZP, K, ws)
+    PZ = Z isa AbstractVector ? P[:, Z] : P * transpose(Z)
+    K .= transpose(PZ * iF)
+    q = LinearAlgebra.dot(v, iF * v)
+    update_a!(a, K, v, ws.a1, T)
+    update_P!(P, T, ws.QQ, K, ZP, ws.PTmp)
+    return q
+end
+
+# kalman_filter_ss.m with the inverse of an indefinite F: periods start to last (every variable
+# observed); `constant`: log|det(F)|, plus ny*log(2π) with a data pattern
+function indefinite_likelihood_ss!(Y, Z, T, a, start::Integer, last::Integer, ws::KalmanWs, constant, iF)
+    ny = size(Y, 1)
+    iy = (start - 1)*ny + 1
+    for t in start:last
+        get_v!(ws.v, Y, Z, a, iy, ny)
+        iy += ny
+        ws.lik[t] = constant + LinearAlgebra.dot(ws.v, iF * ws.v)
+        update_a!(a, ws.K, ws.v, ws.a1, T)
+    end
+    return nothing
 end
 
 # The switch to the steady-state Kalman filter of MATLAB Dynare 7.2 (matlab/kalman/likelihood/,
