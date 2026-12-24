@@ -52,11 +52,12 @@ function smoother_inverse_F(F::AbstractMatrix{T}, kalman_tol::Real) where {T <: 
     return inv(Fs) ./ S
 end
 
-# whether the variance Fstar = Z*Pstar*Z' + H of a diffuse period with Finf = 0 is positive definite
-function positive_definite_Fstar(Z, Pstar, H)
+# whether the variance Fstar = Z*Pstar*Z' + H of a diffuse period with Finf = 0 is positive definite and passes
+# the test of missing_DiffuseKalmanSmootherH1_Z.m (code 421 otherwise: the univariate smoother)
+function regular_Fstar(Z, Pstar, H, kalman_tol)
     ZM = selection_matrix(Z, size(Pstar, 1))
     Fstar = ZM * Pstar * transpose(ZM) + H
-    return isposdef(Symmetric((Fstar + transpose(Fstar)) / 2))
+    return isposdef(Symmetric((Fstar + transpose(Fstar)) / 2)) && matlab_rcond(Fstar) >= kalman_tol
 end
 
 # rcond (kalman_base.jl) of a Cholesky factor below this multiple of kalman_tol: MATLAB's test is made. It

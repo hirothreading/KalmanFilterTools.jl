@@ -1,5 +1,16 @@
 0.1.12-DEV
 ==========
+- fix the diffuse smoother in the diffuse periods where no nonstationary variable is observed (Finf = 0):
+  diffuse_kalman_smoother_coda! put Z'*inv(Fstar)*v in r1 instead of r0 (DK (2003), eq. (14)), so the smoothed
+  observed variables were not the data; the variances and the smoothed measurement errors of these periods too. A
+  diffuse period without observations is a prediction step (it raised a BoundsError).
+- diffuse_kalman_filter_init! ends the diffuse phase when no observed variable depends on what is left of Pinf, as MATLAB
+  Dynare (rank(Z*Pinf*Z') = 0), and returns the last period if the phase doesn't end; diffuse_kalman_smoother! and
+  diffuse_kalman_filter! then run (they raised an error).
+- diffuse smoother, all diffuse periods: the variances of the smoothed states used N1 for its transpose (get_Valpha!,
+  update_N2!); the variances of the smoothed measurement errors used K1 for K0 (DK (2012), p. 135); smoothed measurement
+  errors in the rows of the observed variables (with missing observations they went to the first rows).
+- with kalman_tol, a badly conditioned Fstar where Finf = 0 raises UnivariateSmootherRequired (MATLAB's code 421).
 - the smoothers as MATLAB Dynare 7.2 runs them where the forecast error variance F of a period is not positive
   definite (src/dynare_smoother.jl): kalman_filter!, kalman_smoother! and diffuse_kalman_smoother! have the keyword
   kalman_tol. With it, a period whose Cholesky decomposition fails is tested as in

@@ -471,6 +471,7 @@ end
 # Valpha_t = Pstar_t - Pstar_t*N0_{t-1}*Pstar_t
 #            -(Pinf_t*N1_{t-1}*Pstar_t)' -Pinf_t*N1_{t-1}*Pstar_t -
 #            -Pinf_t*N2_{t-1}*Pinf_t                      (DK 5.30)
+# (N1 is not symmetric)
 function get_Valpha!(Valpha::AbstractArray{T},
     Pstar::AbstractArray{T},
     Pinf::AbstractArray{T}, N0::AbstractArray{T},
@@ -480,7 +481,7 @@ function get_Valpha!(Valpha::AbstractArray{T},
     mul!(Tmp, Pstar, N0)
     mul!(Tmp, Pinf, N1, 1.0, 1.0)
     mul!(Valpha, Tmp, Pstar, -1.0, 1.0)
-    mul!(Tmp, Pstar, N1)
+    mul!(Tmp, Pstar, transpose(N1))
     mul!(Tmp, Pinf, N2, 1.0, 1.0)
     mul!(Valpha, Tmp, Pinf, -1.0, 1.0)
 end
@@ -662,7 +663,8 @@ end
 
 # Fstar = -inv(Finf)*Fstar*inv(Finv)
 # N2_{t-1} = Z'*Fstar*Z + L0'*N2_t*L0 + L0'*N1_t*L1
-#            + L1'*N1_t*L0 + L1'*N0_t*L1
+#            + L1'*N1_t'*L0 + L1'*N0_t*L1
+# N1 is not symmetric: update_N1! drops the term L0'*N0_t*L1, as missing_DiffuseKalmanSmootherH1_Z.m (Dynare 7.2)
 function update_N2!(N2::AbstractArray{T}, iFZ::AbstractArray{T},
     Fstar::AbstractArray{T}, L0::AbstractArray{T},
     N2_1::AbstractArray{T}, N1_1::AbstractArray{T},
@@ -671,7 +673,7 @@ function update_N2!(N2::AbstractArray{T}, iFZ::AbstractArray{T},
     mul!(Tmp1, Fstar, iFZ)
     mul!(N2, transpose(iFZ), Tmp1, -1.0, 0.0)
     mul!(Tmp2, transpose(L0), N2_1)
-    mul!(Tmp2, transpose(L1), N1_1, 1.0, 1.0)
+    mul!(Tmp2, transpose(L1), transpose(N1_1), 1.0, 1.0)
     mul!(N2, Tmp2, L0, 1.0, 1.0)
     mul!(Tmp2, transpose(L0), N1_1)
     mul!(Tmp2, transpose(L1), N0_1, 1.0, 1.0)

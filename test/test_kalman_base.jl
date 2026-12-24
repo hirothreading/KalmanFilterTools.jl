@@ -427,7 +427,7 @@ KalmanFilterTools.update_N1!(N1, Z, iFZ, L0, N1_1, L1, N0_1, PTmp)
 
 # F2 = -inv(Finf)*Fstar*inv(Finv)
 # N2_{t-1} = Z'*F2*Z + L0'*N2_t*L0 + L0'*N1_t*L1
-#            + L1'*N1_t*L0 + L1'*N0_t*L1
+#            + L1'*N1_t'*L0 + L1'*N0_t*L1
 N2 = randn(ns, ns)
 Z = randn(ny, ns)
 F = randn(ny, ny)
@@ -444,7 +444,7 @@ KalmanFilterTools.update_N2!(N2, iFZ, Fstar, L0, N2_1, N1_1,
                              L1, N0_1, Tmp1, Tmp2)
 @test iFZ ≈ inv(F)*Z
 @test N2 ≈ (-Z'*inv(F)*Fstar*inv(F)*Z + L0'*N2_1*L0 + L0'*N1_1*L1
-            + L1'*N1_1*L0 + L1'*N0_1*L1)
+            + L1'*N1_1'*L0 + L1'*N0_1*L1)
 
 P_0 = similar(P)
 PTmp = similar(P)

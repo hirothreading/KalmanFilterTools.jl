@@ -408,6 +408,8 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
     N1_1 = ws.N1_1
     N2 = ws.N2
     N2_1 = ws.N2_1
+    fill!(N1_1, 0.0)
+    fill!(N2_1, 0.0)
 
     ny = size(Y, 1)
     for t = last: -1: start
@@ -436,7 +438,7 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
         vcholF = view(ws.cholF, 1:ndata, 1:ndata, t)
         viFv = view(ws.iFv, 1:ndata, t)
 
-        if isnan(vcholF[1])
+        if ndata > 0 && isnan(vcholF[1])
             # univariate step (Finf singular), ported from the diffuse part of the backward pass of
             # matlab/kalman/missing_DiffuseKalmanSmootherH3_Z.m (Dynare 7.2). On entry r0_1, r1_1,
             # N0_1, N1_1, N2_1 hold r_t, r1_t, N_t, ... in the notation of DK (2012), section 5.3
@@ -514,6 +516,63 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
                 copy!(N1_1, N1)
                 copy!(N2_1, N2)
             end
+        elseif all(iszero, vK0)
+            # Finf = 0: no observed variable of the period depends on the diffuse states (or nothing is
+            # observed). The filter (get_updated_Finfnull2!) stored the Cholesky factor of Fstar,
+            # K = inv(Fstar)*Z*Pstar and inv(Fstar)*v. DK (2003), eq. (14):
+            #   r0_{t-1} = Z'*inv(Fstar)*v + L'*r0_t,  r1_{t-1} = T'*r1_t,  L = T - T*K'*Z
+            #   N0_{t-1} = Z'*inv(Fstar)*Z + L'*N0_t*L,  N1_{t-1} = T'*N1_t*L,  N2_{t-1} = T'*N2_t*T
+            # (missing_DiffuseKalmanSmootherH1_Z.m of Dynare 7.2 has -L'*r0_t and T'*N2_t*T')
+            mul!(vKDK, vT, transpose(vK))
+            get_L!(L0, vT, vKDK, vZsmall)
+            update_r!(r0, vZsmall, viFv, L0, r0_1)
+            mul!(r1, transpose(vT), r1_1)
+            if (length(Valpha) > 0 ||
+                length(Vepsilon) > 0 ||
+                length(Veta) > 0)
+                viFZ = view(ws.iFZ, 1:ndata, :)
+                get_iFZ!(viFZ, vcholF, vZsmall)
+                update_N!(N0, vZsmall, viFZ, L0, N0_1, ws.PTmp)
+                mul!(ws.PTmp, transpose(vT), N1_1)
+                mul!(N1, ws.PTmp, L0)
+                mul!(ws.PTmp, transpose(vT), N2_1)
+                mul!(N2, ws.PTmp, vT)
+            end
+            if length(epsilonh) > 0 && ndata > 0
+                vepsilonh = view(epsilonh, pattern, t)
+                # epsilon_t = H*(inv(Fstar)*v - KDK'*r0_t)
+                get_epsilonh!(vepsilonh, vH, viFv, vKDK, r0_1, view(ws.tmp_ny, 1:ndata), ws.tmp_ns)
+                if length(Vepsilon) > 0
+                    vVepsilon = view(Vepsilon, pattern, pattern, t)
+                    # D_t = inv(Fstar) + KDK'*N0_t*KDK
+                    get_iF!(viF, vcholF)
+                    vD = view(ws.D, 1:ndata, 1:ndata)
+                    get_D!(vD, viF, vKDK, N0_1, view(ws.tmp_ny_ns, 1:ndata, :))
+                    # Vepsilon_t = H - H*D_t*H
+                    get_Vepsilon!(vVepsilon, vH, vD, view(ws.tmp_ny_ny, 1:ndata, 1:ndata))
+                end
+            end
+            if length(etah) > 0
+                # eta_t = Q*R'*r0_t
+                get_etah!(view(etah, :, t), vQ, vR, r0_1, ws.tmp_np)
+                if length(Veta) > 0
+                    # Veta_t = Q - Q*R'*N0_t*R*Q
+                    get_Veta!(view(Veta, :, :, t), vQ, vR, N0_1, ws.RQ, ws.tmp_ns_np)
+                end
+            end
+            if length(alphah) > 0
+                # alphah_t = a_t + Pstar_t*r0_{t-1} + Pinf_t*r1_{t-1}     (DK 5.24)
+                get_alphah!(view(alphah, :, t), va, vPstar, vPinf, r0, r1)
+            end
+            if length(Valpha) > 0
+                # (DK 5.30)
+                get_Valpha!(view(Valpha, :, :, t), vPstar, vPinf, N0, N1, N2, ws.PTmp)
+            end
+            copy!(r1_1, r1)
+            copy!(r0_1, r0)
+            copy!(N0_1, N0)
+            copy!(N1_1, N1)
+            copy!(N2_1, N2)
         else
             if isnan(vcholF[1])
                 @views viFv .= qr(ws.F[:,:,t], Val(true))\vv
@@ -551,15 +610,17 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
             end
 
             if length(epsilonh) > 0
-                vepsilonh = view(epsilonh, 1:ndata, t)
+                # the rows of the observed variables (all of them: a range, for BLAS)
+                rows = ndata == ny ? (1:ndata) : pattern
+                vepsilonh = view(epsilonh, rows, t)
                 # epsilon_t = -H_t*KDK0*r0_t         (DK p. 135)
                 @views get_epsilonh!(vepsilonh, vH, vKDK0, r0_1, ws.tmp_ny[1:ndata])
                 if length(Vepsilon) > 0
-                    vVepsilon = view(Vepsilon, 1:ndata, 1:ndata,t)
+                    vVepsilon = view(Vepsilon, rows, rows, t)
                     vTmp = view(ws.tmp_ny_ns, 1:ndata, :)
                     vD = view(ws.D, 1:ndata, 1:ndata) 
                     # D_t = KDK0_t'*N0_t*KDK0_t    (DK p. 135)
-                    @views get_D!(vD, vKDK,  N0_1, vTmp)
+                    @views get_D!(vD, vKDK0, N0_1, vTmp)
                     # Vepsilon_t = H - H*D_t*H         (DK p. 135)
                     vTmp = view(ws.tmp_ny_ny, 1:ndata, 1:ndata)
                     get_Vepsilon!(vVepsilon, vH, vD, vTmp)
@@ -639,10 +700,16 @@ function diffuse_kalman_smoother!(Y::AbstractArray{X},
                                     Pinf, Pinftt, Pstar, Pstartt,
                                     start, last, presample, tol, ws,
                                     data_pattern; kalman_tol = kalman_tol, univariate = univariate_periods)
-    kalman_smoother!(Y, c, Z, H, d, T, R, Q, a, att, Pstar, Pstartt,
-                     alphah, epsilonh, etah, Valphah, Vepsilonh,
-                     Vetah, t + 1, last, presample, ws, data_pattern;
-                     kalman_tol = kalman_tol, univariate = univariate_periods[])
+    if t < last
+        kalman_smoother!(Y, c, Z, H, d, T, R, Q, a, att, Pstar, Pstartt,
+                         alphah, epsilonh, etah, Valphah, Vepsilonh,
+                         Vetah, t + 1, last, presample, ws, data_pattern;
+                         kalman_tol = kalman_tol, univariate = univariate_periods[])
+    else
+        # every period is diffuse
+        fill!(ws.r_1, 0.0)
+        fill!(ws.N_1, 0.0)
+    end
     diffuse_kalman_smoother_coda!(Y, c, Z, H, d, T, R, Q, a, att,
                                   Pinf, Pinftt, Pstar, Pstartt,
                                   alphah, epsilonh, etah, Valphah,

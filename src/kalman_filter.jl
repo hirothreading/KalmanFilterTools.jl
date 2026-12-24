@@ -340,6 +340,7 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
                                                                              V <: Integer,
                                                                              W <: Real,
                                                                              X <: Union{AbstractFloat, Missing}}
+    # returns the last diffuse period (`last` if the diffuse phase doesn't end)
     changeC = ndims(c) > 1
     changeH = ndims(H) > 2
     changeD = ndims(d) > 1
@@ -398,7 +399,20 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
         viFv = view(ws.iFv, 1:ndata, t)
         vK0 = view(ws.K0, 1:ndata, :, t)
         vK1 = view(ws.K, 1:ndata, :, t)
-        
+
+        if ndata == 0
+            # no observation in this period: prediction only
+            copy!(vatt, va)
+            copy!(vPinftt, vPinf)
+            copy!(vPstartt, vPstar)
+            ws.lik[t] = 0.0
+            update_a!(va1, vd, vT, vatt)
+            update_P!(vPinf1, vT, vPinftt, ws.PTmp)
+            update_P!(vPstar1, vT, vPstartt, ws.QQ, ws.PTmp)
+            diffuse_phase_ends(vPinf1, Z, tol) && return t
+            t += 1
+            continue
+        end
         # v  = Y[:,t] - c - Z*a
         get_v!(vv, Y, vc, vZsmall, va, t, pattern)
         # Finf = Z*Pinf*Z'
@@ -406,7 +420,7 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
         info = get_cholF!(vcholF, vFinf)
         if info > 0 || rcond(vFinf) < ws.kalman_tol || norm(vFinf) < tol
             if norm(vFinf) < tol
-                smoother_kalman_tol === nothing || positive_definite_Fstar(vZsmall, vPstar, vvH) ||
+                smoother_kalman_tol === nothing || regular_Fstar(vZsmall, vPstar, vvH, smoother_kalman_tol) ||
                     throw(UnivariateSmootherRequired(t))
                 get_updated_Finfnull2!(vatt,
                                        vPinftt,
@@ -423,6 +437,7 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
                                        vv,
                                        vPinf,
                                        ws.kalman_tol)
+                # K0 = 0 marks the period for the backward pass (diffuse_kalman_smoother_coda!)
                 fill!(vK0, 0.0)
                 # iFv = inv(F)*v
                 get_iFv!(viFv, vcholF, vv)
@@ -436,7 +451,7 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
                     cholHset = true
                 end
                 ws.lik[t] += ndata*l2pi + extended_diffuse_univariate_step!(vatt, va1, vPinftt, vPinf1, vPstartt, vPstar1, Y, t, vc, Z, vvH, vd, vT, ws.QQ, va, vPinf, vPstar, diffuse_kalman_tol, kalman_tol, ws, pattern)
-                if norm(vPinf1) < tol
+                if diffuse_phase_ends(vPinf1, Z, tol)
                     return t
                 else
                     t += 1
@@ -469,13 +484,26 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
         update_P!(vPinf1, vT, vPinftt, ws.PTmp)
         # Pstar = T*Pstartt*T' + QQ
         update_P!(vPstar1, vT, vPstartt, ws.QQ, ws.PTmp)
-        if norm(vPinf1) < tol
+        if diffuse_phase_ends(vPinf1, Z, tol)
             return t
         end
         t += 1
     end
-    return t
+    return last
 end
+
+# Whether the diffuse phase ends: Pinf of the next period is 0 or, as in MATLAB Dynare's filters and smoothers
+# (missing_DiffuseKalmanSmootherH1_Z.m: rank(Z*Pinf*Z') = 0), no observed variable, missing or not in this
+# period, depends on what is left of it (a combination of unit roots that the data don't identify).
+function diffuse_phase_ends(Pinf, Z, tol)
+    norm(Pinf) < tol && return true
+    return norm(observed_block(Pinf, Z)) < tol
+end
+
+observed_block(P, z::AbstractVector{<:Integer}) = view(P, z, z)
+observed_block(P, Z::AbstractMatrix{<:AbstractFloat}) = Z * P * transpose(Z)
+# a time-varying Z: later periods can depend on Pinf
+observed_block(P, Z) = P
 
 function diffuse_kalman_filter!(Y::AbstractArray{X},
                                 c::AbstractArray{U},
@@ -504,7 +532,7 @@ function diffuse_kalman_filter!(Y::AbstractArray{X},
     nobs = last - start + 1
     get_QQ!(ws.QQ, R, Q, ws.RQ)
     t = diffuse_kalman_filter_init!(Y, c, Z, H, d, T, R, Q, a, att, Pinf, Pinftt, Pstar, Pstartt, start, last, presample, tol, ws, data_pattern)
-    kalman_filter!(Y, c, Z, H, d, T, R, Q, a, att, Pstar, Pstartt, t + 1, last, presample, ws, data_pattern)
+    t < last && kalman_filter!(Y, c, Z, H, d, T, R, Q, a, att, Pstar, Pstartt, t + 1, last, presample, ws, data_pattern)
     vlik = view(ws.lik, start + presample:last)
     return -0.5*sum(vlik)
 end
