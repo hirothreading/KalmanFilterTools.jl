@@ -106,6 +106,10 @@ function full_update!(va1, va, vatt, vd, vcholF, vK, vP1, vP, vPtt, vT, vv, vZP,
     steady = simple_update!(va1, vatt, vd, vP1, vPtt, vT, steady, ws)
 end
 
+# With kalman_tol (dynare_smoother.jl), a period whose Cholesky decomposition fails is treated as in MATLAB
+# Dynare's smoother: the exception SingularForecastVariance where MATLAB stops, otherwise a step with inv(F),
+# whatever the signs of its eigenvalues; with `univariate` (MATLAB runs the univariate smoother) the exception
+# UnivariateSmootherRequired.
 function kalman_filter!(Y::AbstractArray{X},
                         c::AbstractArray{U},
                         Z::AbstractArray{W},
@@ -122,7 +126,9 @@ function kalman_filter!(Y::AbstractArray{X},
                         last::V,
                         presample::V,
                         ws::KalmanWs,
-                        data_pattern::Vector{Vector{V}}) where {U <: Real, W <: Real, V <: Integer, X <: Union{Real, Missing}}
+                        data_pattern::Vector{Vector{V}};
+                        kalman_tol::Union{Nothing, Real} = nothing,
+                        univariate::Bool = false) where {U <: Real, W <: Real, V <: Integer, X <: Union{Real, Missing}}
     changeC = ndims(c) > 1
     changeH = ndims(H) > 2
     changeD = ndims(d) > 1
@@ -193,7 +199,21 @@ function kalman_filter!(Y::AbstractArray{X},
         # F  = Z*P*Z' + H
         get_F!(vF, vZP, vZsmall, vP, vvH)
         info = get_cholF!(vcholF, vF)
-        if rcond(vcholF) < ws.kalman_tol || info != 0
+        rcondF = rcond(vcholF)
+        if kalman_tol !== nothing && (info != 0 || !(rcondF >= SMOOTHER_CONDITIONING_MARGIN * kalman_tol))
+            # as MATLAB Dynare's smoother (dynare_smoother.jl)
+            univariate && throw(UnivariateSmootherRequired(t))
+            iF = smoother_inverse_F(vF, kalman_tol)
+            iF === nothing && throw(SingularForecastVariance(t))
+            if info != 0 || rcondF < ws.kalman_tol
+                ws.lik[t] = ndata*l2pi + indefinite_filter_step!(va1, va, vatt, vd, vF, vcholF, view(ws.iF, 1:ndata, 1:ndata, t),
+                                                                 viFv, vK, vP1, vP, vPtt, vT, vv, vZP, iF, ws)
+                Falwayssingular = false
+                t += 1
+                continue
+            end
+        end
+        if rcondF < ws.kalman_tol || info != 0
             # F is near singular
             if !cholHset
                 get_cholF!(vcholH, vvH)
@@ -314,7 +334,9 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
                                      presample::V,
                                      tol::U,
                                      ws::KalmanWs,
-                                     data_pattern::Vector{Vector{V}}) where {U <: AbstractFloat,
+                                     data_pattern::Vector{Vector{V}};
+                                     kalman_tol::Union{Nothing, Real} = nothing,
+                                     univariate::Base.RefValue{Bool} = Ref(false)) where {U <: AbstractFloat,
                                                                              V <: Integer,
                                                                              W <: Real,
                                                                              X <: Union{AbstractFloat, Missing}}
@@ -337,6 +359,7 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
     get_QQ!(ws.QQ, vR, vQ, ws.RQ)
     l2pi = log(2*pi)
     diffuse_kalman_tol = UNIVARIATE_DIFFUSE_TOL
+    smoother_kalman_tol = kalman_tol
     kalman_tol = UNIVARIATE_DIFFUSE_TOL
     cholHset = false
     while t <= last
@@ -383,6 +406,8 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
         info = get_cholF!(vcholF, vFinf)
         if info > 0 || rcond(vFinf) < ws.kalman_tol || norm(vFinf) < tol
             if norm(vFinf) < tol
+                smoother_kalman_tol === nothing || positive_definite_Fstar(vZsmall, vPstar, vvH) ||
+                    throw(UnivariateSmootherRequired(t))
                 get_updated_Finfnull2!(vatt,
                                        vPinftt,
                                        vPstartt,
@@ -403,6 +428,8 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
                 get_iFv!(viFv, vcholF, vv)
                 ws.lik[t] = ndata*l2pi + log(det_from_cholesky(vcholF)) + LinearAlgebra.dot(vv, viFv)
             else
+                univariate[] = true
+                smoother_kalman_tol === nothing || isdiag(vvH) || throw(UnivariateSmootherRequired(t))
                 vcholF[1] = NaN
                 if !cholHset
                     get_cholF!(vcholH, vvH)

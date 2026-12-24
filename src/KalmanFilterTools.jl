@@ -30,6 +30,7 @@ export kalman_filter!, diffuse_kalman_filter!
 export KalmanSmootherWs, DiffuseKalmanSmootherWs, kalman_smoother!
 export diffuse_kalman_smoother!
 export univariate_kalman_likelihood, kalman_filter_d_likelihood, univariate_kalman_filter_d_likelihood
+export univariate_kalman_smoother, SingularForecastVariance, UnivariateSmootherRequired
 
 abstract type KalmanWs{T, U} end
 
@@ -44,5 +45,6 @@ include("kalman_filter.jl")
 include("kalman_smoother.jl")
 include("univariate_step.jl")
 include("dynare_likelihood.jl")
+include("dynare_smoother.jl")
 
 end #module

@@ -93,6 +93,17 @@ end
 
 KalmanSmootherWs(ny, ns, np, nobs) = KalmanSmootherWs{Float64, Int64}(ny, ns, np, nobs)
 
+# Z as a matrix (a selection vector gives the columns of the ones)
+selection_matrix(Z::AbstractMatrix, ns) = Z
+function selection_matrix(z::AbstractVector{<:Integer}, ns)
+    Z = zeros(length(z), ns)
+    for (i, j) in enumerate(z)
+        Z[i, j] = 1.0
+    end
+    return Z
+end
+
+# kalman_tol, univariate: see kalman_filter!
 function kalman_smoother!(Y::AbstractArray{V},
                           c::AbstractArray{U},
                           Z::AbstractArray{W},
@@ -115,7 +126,9 @@ function kalman_smoother!(Y::AbstractArray{V},
                           last::X,
                           presample::X,
                           ws::KalmanWs,
-                          data_pattern::Vector{Vector{X}}) where {U <: AbstractFloat, V <: Union{AbstractFloat, Missing}, W <: Real, X <: Integer}
+                          data_pattern::Vector{Vector{X}};
+                          kalman_tol::Union{Nothing, Real} = nothing,
+                          univariate::Bool = false) where {U <: AbstractFloat, V <: Union{AbstractFloat, Missing}, W <: Real, X <: Integer}
 
     changeC = ndims(c) > 1
     changeH = ndims(H) > 2
@@ -130,7 +143,7 @@ function kalman_smoother!(Y::AbstractArray{V},
 
     kalman_filter!(Y,c, Z, H, d, T, R, Q, a, att,
                    P, Ptt, start, last, presample, ws,
-                   data_pattern)
+                   data_pattern; kalman_tol = kalman_tol, univariate = univariate)
     fill!(ws.r_1,0.0)
     fill!(ws.N_1,0.0)
 
@@ -157,6 +170,8 @@ function kalman_smoother!(Y::AbstractArray{V},
         viF = view(ws.iF, 1:ndata, 1:ndata, t)
         viFv = view(ws.iFv, 1:ndata, t)
         viFZ = view(ws.iFZ, 1:ndata, :)
+        # the filter stored inv(F) for this period (kalman_tol: indefinite_filter_step!)
+        indefinite = kalman_tol !== nothing && ndata > 0 && isnan(vcholF[1])
         mul!(vKDK, vT, transpose(vK))
 
         # L_t = T - KDK_t*Z (DK 4.29)
@@ -168,7 +183,7 @@ function kalman_smoother!(Y::AbstractArray{V},
             length(etah) > 0 ||
             length(Valpha) > 0)
             # N_{t-1} = Z_t'iF_t*Z_t + L_t'N_t*L_t (DK 4.44)
-            get_iFZ!(viFZ, vcholF, vZsmall)
+            indefinite ? mul!(viFZ, viF, selection_matrix(vZsmall, size(viFZ, 2))) : get_iFZ!(viFZ, vcholF, vZsmall)
             update_N!(ws.N, vZsmall, viFZ, ws.L, ws.N_1, ws.PTmp)
         end
         if hasmeasurementerror
@@ -178,7 +193,7 @@ function kalman_smoother!(Y::AbstractArray{V},
             get_epsilonh!(vepsilonh, vH, viFv, vKDK, ws.r_1, vtmp1, ws.tmp_ns)
             if length(Vepsilon) > 0
                 vVepsilon = view(Vepsilon, pattern, pattern, t)
-                get_iF!(viF, vcholF)
+                indefinite || get_iF!(viF, vcholF)
                 # D_t = inv(F_t) + KDK_t'*N_t*KDK_t (DK 4.69)
                 vD = view(ws.D, 1:ndata, 1:ndata)
                 vtmp1 = view(ws.tmp_ny_ns, 1:ndata, :)
@@ -585,6 +600,9 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
     end
 end
 
+# kalman_tol: a period whose forecast error variance is not positive definite as in MATLAB Dynare's smoother
+# (kalman_filter!); the exception UnivariateSmootherRequired where only univariate_kalman_smoother gives
+# MATLAB's results
 function diffuse_kalman_smoother!(Y::AbstractArray{X},
                                   c::AbstractArray{U},
                                   Z::AbstractArray{W},
@@ -610,16 +628,21 @@ function diffuse_kalman_smoother!(Y::AbstractArray{X},
                                   presample::V,
                                   tol::U,
                                   ws::KalmanWs,
-                                  data_pattern::Vector{Vector{V}}) where {U <: AbstractFloat, V <: Integer, W <: Real, X <: Union{AbstractFloat, Missing}}
+                                  data_pattern::Vector{Vector{V}};
+                                  kalman_tol::Union{Nothing, Real} = nothing,
+                                  univariate::Bool = false) where {U <: AbstractFloat, V <: Integer, W <: Real, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
+    # MATLAB runs the univariate smoother on the whole sample if a diffuse period needs it
+    univariate_periods = Ref(univariate)
     t = diffuse_kalman_filter_init!(Y, c, Z, H, d, T, R, Q, a, att,
                                     Pinf, Pinftt, Pstar, Pstartt,
                                     start, last, presample, tol, ws,
-                                    data_pattern)    
+                                    data_pattern; kalman_tol = kalman_tol, univariate = univariate_periods)
     kalman_smoother!(Y, c, Z, H, d, T, R, Q, a, att, Pstar, Pstartt,
                      alphah, epsilonh, etah, Valphah, Vepsilonh,
-                     Vetah, t + 1, last, presample, ws, data_pattern)
+                     Vetah, t + 1, last, presample, ws, data_pattern;
+                     kalman_tol = kalman_tol, univariate = univariate_periods[])
     diffuse_kalman_smoother_coda!(Y, c, Z, H, d, T, R, Q, a, att,
                                   Pinf, Pinftt, Pstar, Pstartt,
                                   alphah, epsilonh, etah, Valphah,

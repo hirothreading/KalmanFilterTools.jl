@@ -227,7 +227,8 @@ end
 
 """
     kalman_filter_d_likelihood(Y, Z, H, T, R, Q, a, Pinf, Pstar, start, last, presample,
-                               kalman_tol, diffuse_kalman_tol, data_pattern; missing_observations)
+                               kalman_tol, diffuse_kalman_tol, data_pattern; missing_observations = false,
+                               complex_likelihood = nothing)
         -> (dloglik, dlik, a, Pstar, d)
 
 The multivariate diffuse Kalman filter of the first periods (Durbin and Koopman (2012) section
@@ -239,13 +240,19 @@ constant `log(2π)` is added). Returns the log likelihood of the diffuse periods
 `dLIK = Inf`, the caller then runs the univariate diffuse filter; `NaN` when the filter never
 leaves the diffuse periods), `dlik` (minus the log density of each diffuse period), the mean and
 `Pstar` of the state in period `start + d`, and the number of diffuse periods `d`.
+
+As in the filters of the other periods (`indefinite_F`), `Fstar` may be indefinite: MATLAB has no test of
+definiteness. Where its determinant is negative (a period with `Finf = 0`, so with the nonstationary variables
+unobserved) `log(det(Fstar))` is complex: `complex_likelihood[]` (a `Ref{Bool}`) is then set to `true` if the
+period is after the presample, and `dlik` holds the real part; without the Ref it is a DomainError.
 """
 function kalman_filter_d_likelihood(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}, H::AbstractMatrix{U},
                                     T::AbstractMatrix{U}, R::AbstractMatrix{U}, Q::AbstractMatrix{U},
                                     a0::AbstractVector{U}, Pinf0::AbstractMatrix{U}, Pstar0::AbstractMatrix{U},
                                     start::Integer, last::Integer, presample::Integer, kalman_tol::Real,
                                     diffuse_kalman_tol::Real, data_pattern::AbstractVector{<:AbstractVector{<:Integer}};
-                                    missing_observations::Bool = false) where {U <: AbstractFloat, X <: Union{AbstractFloat, Missing}}
+                                    missing_observations::Bool = false,
+                                    complex_likelihood::Union{Nothing, Base.RefValue{Bool}} = nothing) where {U <: AbstractFloat, X <: Union{AbstractFloat, Missing}}
     ny = size(Y, 1)
     smpl = last - start + 1
     QQ = R * Q * transpose(R)
@@ -254,6 +261,7 @@ function kalman_filter_d_likelihood(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}, 
     Pstar = Matrix{U}(Pstar0)
     dlik = zeros(U, smpl)
     l2pi = log(2 * pi)
+    complex_likelihood === nothing || (complex_likelihood[] = false)
     t = start
     s = 0
     diffuse(Pinf) = missing_observations ? matlab_rank(Pinf, diffuse_kalman_tol) > 0 :
@@ -280,7 +288,8 @@ function kalman_filter_d_likelihood(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}, 
                     iFstar = inv(Fstar)
                     dFstar = det(Fstar)
                     Kstar = Pstar * transpose(ZZ) * iFstar
-                    dlik[s] = log(dFstar) + dot(v, iFstar * v) + c
+                    dFstar < 0 && s > presample && negative_determinant!(complex_likelihood)
+                    dlik[s] = log(abs(dFstar)) + dot(v, iFstar * v) + c
                     Pinf = T * Pinf * transpose(T)
                     Pstar = T * (Pstar - Pstar * transpose(ZZ) * transpose(Kstar)) * transpose(T) + QQ
                     a = T * (a + Kstar * v)

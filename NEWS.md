@@ -1,5 +1,15 @@
 0.1.12-DEV
 ==========
+- the smoothers as MATLAB Dynare 7.2 runs them where the forecast error variance F of a period is not positive
+  definite (src/dynare_smoother.jl): kalman_filter!, kalman_smoother! and diffuse_kalman_smoother! have the keyword
+  kalman_tol. With it, a period whose Cholesky decomposition fails is tested as in
+  missing_DiffuseKalmanSmootherH1_Z.m: exception SingularForecastVariance where MATLAB stops, otherwise inv(F) whatever
+  its signs, forward and backward; exception UnivariateSmootherRequired where MATLAB runs the univariate smoother. New
+  univariate_kalman_smoother (missing_DiffuseKalmanSmootherH3_Z.m, without OccBin). Without kalman_tol, and
+  for a positive definite F, nothing changes, except that a negative Fstar in a univariate diffuse step raises
+  UnivariateSmootherRequired instead of a DomainError.
+- kalman_filter_d_likelihood: keyword complex_likelihood, the flag of a diffuse period after the presample whose
+  Fstar has a negative determinant (a DomainError without it).
 - kalman_likelihood(...; kalman_tol), both methods: past MATLAB's test of F (badly_conditioned_F),
   every period gets the multivariate step, as kalman_filter.m and missing_observations_kalman_filter.m
   do (with rcond(F) < kalman_tol MATLAB inverts F rescaled by its diagonal; the Cholesky factor gives

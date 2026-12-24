@@ -354,6 +354,8 @@ function extended_diffuse_univariate_step!(att, a1, Pinftt, Pinf1, Pstartt, Psta
             ger!( -1.0, K1, vZPinf, Pstartt)
             # Pinf      = Pinf - K0*ZPinf´
             ger!(-1.0, K0, vZPinf, Pinftt)
+            # (a negative Fstar: the logarithm below would be a DomainError)
+            Fstar < 0 && throw(UnivariateSmootherRequired(t))
             llik += log(Finf) + log(Fstar) + v*v/Fstar
         elseif Fstar > kalman_tol
             K1 .= vZPstar ./ Fstar
