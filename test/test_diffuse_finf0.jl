@@ -2,9 +2,9 @@
 # nothing is observed, and where the data don't identify every diffuse state. Against the univariate smoother
 # (univariate_kalman_smoother, a port of missing_DiffuseKalmanSmootherH3_Z.m of MATLAB Dynare 7.2; the same
 # results in exact arithmetic), against the smoother from its definition with a flat prior on the diffuse states
-# (generalized least squares) and against a smoother with a large finite initial variance. The variances are not compared
-# with univariate_kalman_smoother where Finf = 0: as MATLAB's H3_Z, it leaves N1 unchanged at an observation with
-# Finf = 0, where N1*L is right. The parity with MATLAB is tested in Dynare.jl
+# (generalized least squares) and against a smoother with a large finite initial variance. The variances of the
+# univariate recursions where Finf = 0 (wrong in MATLAB's H3_Z): test_diffuse_variance_selection.jl. The parity with
+# MATLAB is tested in Dynare.jl
 # (test/parity/covariance_checks/test_smoother_diffuse.jl).
 using KalmanFilterTools
 using LinearAlgebra
@@ -150,7 +150,7 @@ end
             f = D.flat_prior(y, Z, H, T, R, Q, Pinf0, Pstar1)
             @test gap(r.alphah, f.alphah) < 1e-8
             @test gap(r.V, f.V) < 1e-8
-            @test gap(u.V[:, :, 6:end], f.V[:, :, 6:end]) < 1e-8
+            @test gap(u.V, f.V) < 1e-8
             @test gap(r.etah[:, 1:(end - 1)], u.etah[:, 2:end]) < 1e-9
             observed = findall(!ismissing, y)
             @test gap(r.epsilonh[observed], u.epsilonh[observed]) < 1e-9
@@ -204,12 +204,12 @@ end
         Tu[2, 2] = 0
         Zu = [0.0 0 0 1 0; 0 0 0 0.3 1; 1 0 1 0.5 0]
         P1 = Tu * Pstar0 * Tu' + R * Q * R'
-        for (y, finf0) in ((Y[1:3, :], false), (Ya[1:3, :], true))
+        for y in (Y[1:3, :], Ya[1:3, :])
             r = D.diffuse_smooth(y, Zu, H1[1:3, 1:3], Tu, R, Q, Pu, P1; kalman_tol = 1e-12)
             u = D.univariate(y, Zu, H1[1:3, 1:3], Tu, R, Q, Pu, Pstar0)
             @test u.d < nobs
             @test gap(r.alphah, u.alphah) < 1e-9
-            finf0 || @test gap(r.V, u.V) < 1e-9
+            @test gap(r.V, u.V) < 1e-9
             @test gap(r.etah[:, 1:(end - 1)], u.etah[:, 2:end]) < 1e-9
         end
     end

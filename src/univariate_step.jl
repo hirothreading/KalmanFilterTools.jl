@@ -460,7 +460,11 @@ function univariate_diffuse_smoother_step!(T::AbstractMatrix{W},
             mul!(ws.tmp_ns, transpose(L1), r0_1, 1.0, 1.0)
             copy!(r0, ws.tmp_ns)
             copy!(r1, r1_1)
-            # N0 = Z_i'*Z_i/Fstar + L_i'*N0*L_i; N1, N2 unchanged
+            # N1 = N1*L_i (the covariance of r1 and r0, and r0 has changed;
+            # missing_DiffuseKalmanSmootherH3_Z.m leaves N_1 unchanged, a bug); N2 unchanged
+            mul!(ws.PTmp, N1, L1)
+            copy!(N1, ws.PTmp)
+            # N0 = Z_i'*Z_i/Fstar + L_i'*N0*L_i
             mul!(ws.PTmp, transpose(L1), N0)
             mul!(N0, ws.PTmp, L1)
             ger!(iFstar, vZ, vZ, N0)

@@ -185,6 +185,7 @@ function kalman_filter!(Y::AbstractArray{X},
         vcholH = view(ws.cholH, 1:ndata, 1:ndata)
         if ndata == 0
             # no observation this period
+            ws.lik[t] = 0.0
             if t <= last
                 changeA && copy!(vatt, va)
                 changeP && copy!(vPtt, vP)
@@ -219,7 +220,7 @@ function kalman_filter!(Y::AbstractArray{X},
                 get_cholF!(vcholH, vvH)
                 cholHset = true
             end
-            ws.lik[t] = ndata*l2pi + extended_univariate_step!(vatt, va1, vPtt, vP1, Y, t, c, ws.Zsmall, vvH, d, T, ws.QQ, va, vP, ws.kalman_tol, ws, pattern)
+            ws.lik[t] = ndata*l2pi + extended_univariate_step!(vatt, va1, vPtt, vP1, Y, t, c, observation_matrix(Z, ns, t), vvH, d, T, ws.QQ, va, vP, ws.kalman_tol, ws, pattern)
             t += 1
             continue
         else
@@ -450,7 +451,7 @@ function diffuse_kalman_filter_init!(Y::AbstractArray{X},
                     get_cholF!(vcholH, vvH)
                     cholHset = true
                 end
-                ws.lik[t] += ndata*l2pi + extended_diffuse_univariate_step!(vatt, va1, vPinftt, vPinf1, vPstartt, vPstar1, Y, t, vc, Z, vvH, vd, vT, ws.QQ, va, vPinf, vPstar, diffuse_kalman_tol, kalman_tol, ws, pattern)
+                ws.lik[t] = ndata*l2pi + extended_diffuse_univariate_step!(vatt, va1, vPinftt, vPinf1, vPstartt, vPstar1, Y, t, vc, observation_matrix(Z, size(T, 1), t), vvH, vd, vT, ws.QQ, va, vPinf, vPstar, diffuse_kalman_tol, kalman_tol, ws, pattern)
                 if diffuse_phase_ends(vPinf1, Z, tol)
                     return t
                 else

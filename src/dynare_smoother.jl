@@ -85,8 +85,9 @@ end
 
 The univariate Kalman filter and smoother (Koopman and Durbin (2000), Durbin and Koopman (2012) section 6.4),
 ported from matlab/kalman/missing_DiffuseKalmanSmootherH3_Z.m (Dynare 7.2, without OccBin and without
-time-varying `Q`), with its diffuse periods if `Z*Pinf*Z'` has a positive rank. An observation whose forecast
-error variance is not above `kalman_tol` (so also a negative one) is skipped. State space, dated as Dynare:
+time-varying `Q`), with its diffuse periods if `Z*Pinf*Z'` has a positive rank. Unlike MATLAB, `N1` is updated at an
+observation with `Finf = 0` too (the variances `V` of the diffuse periods; MATLAB's are wrong there). An observation whose
+forecast error variance is not above `kalman_tol` (so also a negative one) is skipped. State space, dated as Dynare:
 `y_t = Z α_t + ε_t`, `α_t = T α_{t-1} + R e_t`; `Y` observed variable × period, `Z` a matrix, `H1` the
 diagonal of the variance of ε (a correlated one must be put in the state vector first), `a1`, `Pinf`, `Pstar`
 the prediction of the state for period 1 and its diffuse and proper variances, `data_pattern[t]` the observed
@@ -281,7 +282,12 @@ function univariate_kalman_smoother(Y::AbstractMatrix{X}, Z::AbstractMatrix{U}, 
                 elseif fs > kalman_tol
                     Li = I - Kstar[:, i, t] * transpose(Zi) / fs
                     r0 = Zi / fs * v[i, t] + transpose(Li) * r0
-                    state_uncertainty && (N0 = Zi / fs * transpose(Zi) + transpose(Li) * N0 * Li)
+                    if state_uncertainty
+                        N0 = Zi / fs * transpose(Zi) + transpose(Li) * N0 * Li
+                        # not in missing_DiffuseKalmanSmootherH3_Z.m, which leaves N_1 unchanged: N1 is the
+                        # covariance of r1 and r0, and r0 has changed
+                        N1 = N1 * Li
+                    end
                 end
             end
             alphahat[:, t] = a1[:, t] + P1[:, :, t] * r0 + Pinf_1[:, :, t] * r1

@@ -103,6 +103,12 @@ function selection_matrix(z::AbstractVector{<:Integer}, ns)
     return Z
 end
 
+# Z of period t, all the observed variables, as a matrix (the univariate steps)
+observation_matrix(Z::AbstractVecOrMat{<:AbstractFloat}, ns, t) = Z
+observation_matrix(Z::AbstractArray{<:AbstractFloat, 3}, ns, t) = view(Z, :, :, t)
+observation_matrix(z::AbstractVector{<:Integer}, ns, t) = selection_matrix(z, ns)
+observation_matrix(z::AbstractMatrix{<:Integer}, ns, t) = selection_matrix(view(z, :, t), ns)
+
 # kalman_tol, univariate: see kalman_filter!
 function kalman_smoother!(Y::AbstractArray{V},
                           c::AbstractArray{U},
@@ -447,6 +453,8 @@ function diffuse_kalman_smoother_coda!(Y::AbstractArray{V},
             # kalman_smoother! leave them.
             vFinf =view(ws.F, 1:ndata, 1:ndata, t)
             vFstar =view(ws.Fstar, 1:ndata, 1:ndata, t)
+            # the step uses the rows of Z (a selection vector: the matrix)
+            vZsmall = selection_matrix(vZsmall, size(vT, 1))
             needN = (length(Valpha) > 0 || length(Vepsilon) > 0 || length(Veta) > 0)
             if length(etah) > 0
                 vetah = view(etah, :, t)

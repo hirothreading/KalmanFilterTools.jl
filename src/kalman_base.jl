@@ -248,6 +248,7 @@ function get_L1!(L1::AbstractArray{T}, KDK::AbstractArray{T}, Z::AbstractArray{T
 end
 
 function get_L1!(L1::AbstractArray{T}, KDK::AbstractArray{T}, z::AbstractVector{U}) where {T<:AbstractFloat,U<:Integer}
+    fill!(L1, 0.0)
     vL1 = view(L1, :, z)
     vL1 .= -KDK
 end
@@ -540,7 +541,7 @@ function get_vZsmall(Zsmall::AbstractArray{T}, iZsmall::AbstractVector{U}, z::Ab
     if n == ny
         copyto!(vZsmall, vz)
     else
-        vZsmall .= view(Z, pattern)
+        vZsmall .= view(vz, pattern)
     end
     return vZsmall
 end
@@ -654,6 +655,7 @@ function update_N1!(N1::AbstractArray{T}, z::AbstractVector{U},
     iFZ::AbstractArray{T}, L0::AbstractArray{T},
     N1_1::AbstractArray{T}, L1::AbstractArray{T},
     N0_1::AbstractArray{T}, PTmp::AbstractArray{T}) where {T<:AbstractFloat,U<:Integer}
+    fill!(N1, 0.0)
     vN1 = view(N1, z, :)
     vN1 .= iFZ
     mul!(PTmp, transpose(L0), N1_1)
@@ -760,6 +762,7 @@ function update_r!(r1::AbstractVector{T}, z::AbstractVector{U},
     iFv::AbstractVector{T}, L0::AbstractArray{T},
     r1_1::AbstractVector{T}, L1::AbstractArray{T},
     r0_1::AbstractVector{T}) where {T<:AbstractFloat,U<:Integer}
+    fill!(r1, 0.0)
     vr1 = view(r1, z)
     vr1 .= iFv
     mul!(r1, transpose(L0), r1_1, 1.0, 1.0)

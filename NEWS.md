@@ -1,5 +1,20 @@
 0.1.12-DEV
 ==========
+- variances of the smoothed states in the diffuse periods where an observation has Finf = 0, univariate recursions
+  (the univariate step of diffuse_kalman_smoother!, taken where Finf is singular, and univariate_kalman_smoother with
+  state_uncertainty): N1 is multiplied by L_i at such an observation. It was left unchanged, as in MATLAB Dynare 7.2's
+  missing_DiffuseKalmanSmootherH3_Z.m, whose State_uncertainty is wrong in these periods. The multivariate recursion was
+  right; the smoothed series don't depend on N1 and keep their bits.
+- a selection vector for Z with missing observations, filters and smoothers: get_vZsmall stopped with "UndefVarError: `Z`";
+  update_r! (r1), update_N1! and get_L1! for a selection vector left old values in the rows or columns that are not
+  selected (wrong results with several diffuse periods); the univariate steps, which read the rows of Z, get the
+  matrix. Also a selection vector per period (observed variable x period).
+- kalman_filter! without kalman_tol, near-singular F with missing observations: the univariate step read the rows of
+  the observed variables in a matrix that holds only these (wrong or uninitialised rows of Z). With complete data,
+  the same bits.
+- the log likelihood returned by the filters and by diffuse_kalman_smoother! contained uninitialised memory:
+  kalman_filter! didn't set ws.lik in a period without observations (it is 0), and the univariate diffuse step added to
+  what ws.lik held.
 - fix the diffuse smoother in the diffuse periods where no nonstationary variable is observed (Finf = 0):
   diffuse_kalman_smoother_coda! put Z'*inv(Fstar)*v in r1 instead of r0 (DK (2003), eq. (14)), so the smoothed
   observed variables were not the data; the variances and the smoothed measurement errors of these periods too. A
