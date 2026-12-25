@@ -30,6 +30,9 @@ struct KalmanLikelihoodWs{T, U} <: KalmanWs{T, U}
     rcond_iwork::Vector{LinearAlgebra.BlasInt}
     # the gain of the previous period, for the switch to the steady-state filter (riccati_tol)
     oldK::Matrix{T}
+    # what the whole of it is computed from, when only its columns of the lagged states are (lagged_riccati_steady!)
+    oldZP::Matrix{T}
+    oldcholF::Matrix{T}
 
     function KalmanLikelihoodWs{T, U}(ny::U, ns::U, np::U, nobs::U) where {T <: AbstractFloat, U <: Integer}
         csmall = Vector{T}(undef, ny)
@@ -61,7 +64,8 @@ struct KalmanLikelihoodWs{T, U} <: KalmanWs{T, U}
          new(csmall, Zsmall, iZsmall, RQ, QQ, v, F, cholF, cholH, LTcholH,
             iFv, a1, K, ZP, iFZ, PTmp, oldP, lik, cholHset, ystar,
             Zstar, Hstar, tmp_ns, PZi, kalman_tol, Vector{T}(undef, 3 * ny),
-            Vector{LinearAlgebra.BlasInt}(undef, ny), Matrix{T}(undef, ny, ns))
+            Vector{LinearAlgebra.BlasInt}(undef, ny), Matrix{T}(undef, ny, ns),
+            Matrix{T}(undef, ny, ns), Matrix{T}(undef, ny, ny))
     end
 end
 
@@ -74,6 +78,7 @@ KalmanLikelihoodWs(ny, ns, np, nobs) = KalmanLikelihoodWs{Float64, Int64}(ny, ns
 # `lagged_states`: a range of states that contains every nonzero column of T (Dynare's state vector holds observed
 # variables that are not lagged: their columns of T are zero). The products of the update then leave these columns out:
 # the same sums, but shorter BLAS calls, whose last bits may differ on some processors. Without it nothing changes.
+# With it the work array ws.K holds only these columns of the gain on return, unless the filter became steady.
 function kalman_likelihood(Y::AbstractMatrix{X},
                            Z::AbstractVecOrMat{W},
                            H::AbstractMatrix{U},
@@ -102,6 +107,11 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     steady_state_start === nothing || (steady_state_start[] = last + 1)
     complex_likelihood === nothing || (complex_likelihood[] = false)
     lag = lagged_range(lagged_states, T, ws.QQ, a, P)
+    # the gain is computed in the columns lag; the others (any finite number will do) only enter products with the zero
+    # columns of T, and the test of the switch, which computes them when it needs them (oldK_complete: ws.oldK has them)
+    length(lag) == size(T, 2) || fill!(ws.K, 0)
+    oldK_complete = true
+    steady = false
     t = start
     iy = (start - 1)*ny + 1
     @inbounds while t <= last
@@ -124,6 +134,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             log_dF, negative, iF = indefinite_F(ws.F, kalman_tol)
             negative && t >= start + presample && negative_determinant!(complex_likelihood)
             ws.lik[t] = log_dF + indefinite_step!(a, P, Z, T, iF, ws.v, ws.ZP, ws.K, ws)
+            oldK_complete || get_K!(ws.oldK, ws.oldZP, ws.oldcholF)
+            oldK_complete = true
             lag = all_states(T)
             if riccati && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
@@ -141,6 +153,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             lag = all_states(T)
             # no gain computed in this period: the next one can't be the last of the full filter
             riccati && fill!(riccati_oldK(ws), Inf)
+            oldK_complete = true
         else
             # iFv = inv(F)*v
             get_iFv!(ws.iFv, ws.cholF, ws.v)
@@ -151,7 +164,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             update_a!(a, ws.K, ws.v, ws.a1, T)
             # P = T*(P - K'*Z*P)*T'+ QQ
             update_P!(P, T, ws.QQ, ws.K, ws.ZP, ws.PTmp, lag)
-            if riccati && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
+            riccati && ((steady, oldK_complete) = lagged_riccati_steady!(ws, lag, riccati_tol, oldK_complete))
+            if riccati && steady
                 # kalman_filter_ss.m from the next period: K, F of this period
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
                 kalman_likelihood_ss!(Y, Z, T, a, t + 1, last, ws)
@@ -197,6 +211,11 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     steady_state_start === nothing || (steady_state_start[] = last + 1)
     complex_likelihood === nothing || (complex_likelihood[] = false)
     lag = lagged_range(lagged_states, T, ws.QQ, a, P)
+    # the gain is computed in the columns lag; the others (any finite number will do) only enter products with the zero
+    # columns of T, and the test of the switch, which computes them when it needs them (oldK_complete: ws.oldK has them)
+    length(lag) == size(T, 2) || fill!(ws.K, 0)
+    oldK_complete = true
+    steady = false
     t = start
     iy = (start - 1)*ny + 1
     ncolZ = size(Z, 2)
@@ -237,6 +256,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             log_dF, negative, iF = indefinite_F(vF, kalman_tol)
             negative && t >= start + presample && negative_determinant!(complex_likelihood)
             ws.lik[t] = ndata*l2pi + log_dF + indefinite_step!(a, P, vZsmall, T, iF, vv, vZP, vK, ws)
+            oldK_complete || get_K!(ws.oldK, ws.oldZP, ws.oldcholF)
+            oldK_complete = true
             lag = all_states(T)
             if riccati && t >= no_more_missing && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
@@ -253,6 +274,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             ws.lik[t] = ndata*l2pi + univariate_step!(Y, t, Z, H, T, ws.QQ, a, P, ws.kalman_tol, ws, pattern)
             lag = all_states(T)
             riccati && t >= no_more_missing && fill!(riccati_oldK(ws), Inf)
+            oldK_complete = true
         else
             # iFv = inv(F)*v
             get_iFv!(viFv, vcholF, vv)
@@ -264,7 +286,9 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             # P = T*(P - K'*Z*P)*T'+ QQ
             update_P!(P, T, ws.QQ, vK, vZP, ws.PTmp, lag)
             # from no_more_missing on, every variable is observed: vK is the whole of ws.K
-            if riccati && t >= no_more_missing && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
+            tested = riccati && t >= no_more_missing
+            tested && ((steady, oldK_complete) = lagged_riccati_steady!(ws, lag, riccati_tol, oldK_complete))
+            if tested && steady
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
                 kalman_likelihood_ss!(Y, Z, T, a, t + 1, last, ws, data_pattern)
                 break
@@ -402,6 +426,29 @@ function gain_moves(oldK::AbstractArray{T}, K::AbstractArray{T}, riccati_tol::Re
         abs(K[i] - oldK[i]) > riccati_tol && return true
     end
     return false
+end
+
+"""
+    lagged_riccati_steady!(ws, lag, riccati_tol, oldK_complete) -> (steady, oldK_complete)
+
+`riccati_steady!(ws.oldK, ws.K, riccati_tol)` where only the columns `lag` of the gain `ws.K` have been computed from
+`ws.ZP` and `ws.cholF` (every variable observed). A difference larger than `riccati_tol` in these columns settles that
+the gain isn't steady. Otherwise the whole gain is computed, of this period and, unless `oldK_complete`, of the previous
+one, and tested: the decision is that of the whole gain.
+"""
+function lagged_riccati_steady!(ws::KalmanLikelihoodWs, lag::UnitRange{Int}, riccati_tol::Real, oldK_complete::Bool)
+    K, oldK = ws.K, ws.oldK
+    if length(lag) < size(K, 2)
+        if gain_moves(view(oldK, :, lag), view(K, :, lag), riccati_tol)
+            copy_columns!(oldK, K, lag)
+            copyto!(ws.oldZP, ws.ZP)
+            copyto!(ws.oldcholF, ws.cholF)
+            return false, false
+        end
+        oldK_complete || get_K!(oldK, ws.oldZP, ws.oldcholF)
+        get_K!(K, ws.ZP, ws.cholF)
+    end
+    return riccati_steady!(oldK, K, riccati_tol), true
 end
 
 # MATLAB's no_more_missing_observations (describe_missing_data.m): the period after the last one

@@ -200,8 +200,25 @@ function get_K!(K::AbstractArray{T}, ZP::AbstractArray{T}, cholF::AbstractArray{
     LAPACK.potrs!('U', cholF, K)
 end
 
-# K = iF*Z*P: at least the columns `lag` (lagged_range)
-get_K!(K::AbstractArray, ZP::AbstractArray, cholF::AbstractArray, lag::UnitRange{Int}) = get_K!(K, ZP, cholF)
+# (copyto! of two views allocates)
+function copy_columns!(dest::AbstractMatrix, src::AbstractMatrix, columns::UnitRange{Int})
+    checkbounds(dest, :, columns)
+    checkbounds(src, axes(dest, 1), columns)
+    @inbounds for j in columns
+        @simd for i in axes(dest, 1)
+            dest[i, j] = src[i, j]
+        end
+    end
+    return dest
+end
+
+# K = iF*Z*P: the columns `lag` (lagged_range) only; the others are not touched
+function get_K!(K::AbstractArray, ZP::AbstractArray, cholF::AbstractArray, lag::UnitRange{Int})
+    length(lag) == size(K, 2) && return get_K!(K, ZP, cholF)
+    copy_columns!(K, ZP, lag)
+    LAPACK.potrs!('U', cholF, view(K, :, lag))
+    return K
+end
 
 # K1  = iFinf*(Z*Pstar - Fstar*K0)                           %(5.12) DK(2012);
 function get_K1!(K1::AbstractArray{T}, Z::AbstractArray{T}, Pstar::AbstractArray{T}, Fstar::AbstractArray{T}, K0::AbstractArray{T}, cholF::AbstractArray{T}) where {T<:AbstractFloat}
