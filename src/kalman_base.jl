@@ -710,14 +710,25 @@ end
 
 # P = T*(P - K'*Z*P)*T'+ QQ, where the columns of T outside `lag` are zero (lagged_range)
 function update_P!(P::AbstractArray{U}, T::AbstractArray{U}, QQ::AbstractArray{U}, K::AbstractArray{U}, ZP::AbstractArray{U}, Ptmp::AbstractArray{U}, lag::UnitRange{Int}) where {U<:AbstractFloat}
-    return update_P!(P, T, QQ, K, ZP, Ptmp)
+    length(lag) == size(T, 2) && return update_P!(P, T, QQ, K, ZP, Ptmp)
+    gemm!('T', 'N', -1.0, view(K, :, lag), view(ZP, :, lag), 1.0, view(P, lag, lag))
+    return predict_P!(P, T, QQ, Ptmp, lag)
 end
 
 # P = T*P*T' + QQ, where the columns of T outside `lag` are zero (lagged_range)
 function predict_P!(P::AbstractArray{U}, T::AbstractArray{U}, QQ::AbstractArray{U}, Ptmp::AbstractArray{U}, lag::UnitRange{Int}) where {U<:AbstractFloat}
-    mul!(Ptmp, T, P)
-    copy!(P, QQ)
-    mul!(P, Ptmp, transpose(T), 1.0, 1.0)
+    if length(lag) == size(T, 2)
+        mul!(Ptmp, T, P)
+        copy!(P, QQ)
+        mul!(P, Ptmp, transpose(T), 1.0, 1.0)
+    else
+        vT = view(T, :, lag)
+        vPtmp = view(Ptmp, :, 1:length(lag))
+        gemm!('N', 'N', 1.0, vT, view(P, lag, lag), 0.0, vPtmp)
+        copy!(P, QQ)
+        gemm!('N', 'T', 1.0, vPtmp, vT, 1.0, P)
+    end
+    return P
 end
 
 # P = P - K'*Z*P
