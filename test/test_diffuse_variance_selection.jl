@@ -71,42 +71,47 @@ function run(Y, Z, H; diffuse = true, smoother = true, T = T, Pinf0 = Pinf0, P1 
 end
 
 # E(α_t | y) and Var(α_t | y) from the definition: the states of all periods are A*δ + u, u ~ N(0, W), with a flat
-# prior on δ, the diffuse part of the state of period 1
+# prior on δ, the diffuse part of the state of period 1. In high precision: with unit roots the stacked system is ill
+# conditioned, and its Float64 inverse gives the smoothed states to about 1e-8 only (on x86_64 the smoothers missed that
+# reference by 1.26e-8 in sample c)
 function flat_prior(Y, Z, H)
+    B = BigFloat
     ny, nobs = size(Y)
     ns = size(T, 1)
+    Tb, RQR, Zb, Hb = B.(T), B.(R) * B.(Q) * B.(R)', B.(Z), B.(H)
     block(t) = (ns * (t - 1) + 1):(ns * t)
     diffuse = findall(!iszero, diag(Pinf0))
-    A = zeros(ns * nobs, length(diffuse))
-    W = zeros(ns * nobs, ns * nobs)
-    At = Matrix{Float64}(I, ns, ns)[:, diffuse]
-    P = Matrix(Pstar1)
+    A = zeros(B, ns * nobs, length(diffuse))
+    W = zeros(B, ns * nobs, ns * nobs)
+    At = Matrix{B}(I, ns, ns)[:, diffuse]
+    P = B.(Pstar1)
     for t in 1:nobs
         A[block(t), :] = At
         C = copy(P)
         for s in t:nobs
             W[block(s), block(t)] = C
             W[block(t), block(s)] = C'
-            C = T * C
+            C = Tb * C
         end
-        At = T * At
-        P = T * P * T' + R * Q * R'
+        At = Tb * At
+        P = Tb * P * Tb' + RQR
     end
     rows = [(i, t) for t in 1:nobs for i in 1:ny if !ismissing(Y[i, t])]
-    ZZ = zeros(length(rows), ns * nobs)
+    ZZ = zeros(B, length(rows), ns * nobs)
     for (k, (i, t)) in enumerate(rows)
-        ZZ[k, block(t)] = Z[i, :]
+        ZZ[k, block(t)] = Zb[i, :]
     end
-    HH = [t == s ? H[i, j] : 0.0 for (i, t) in rows, (j, s) in rows]
-    iS = inv(Symmetric(ZZ * W * ZZ' + HH))
+    HH = [t == s ? Hb[i, j] : zero(B) for (i, t) in rows, (j, s) in rows]
+    iS = inv(ZZ * W * ZZ' + HH)
     X = ZZ * A
-    y = [Float64(Y[i, t]) for (i, t) in rows]
-    Vd = inv(Symmetric(X' * iS * X))
+    y = [B(Y[i, t]) for (i, t) in rows]
+    Vd = inv(X' * iS * X)
     d = Vd * (X' * (iS * y))
     G = W * ZZ' * iS
-    B = A - G * X
-    V = W - G * ZZ * W + B * Vd * B'
-    return (alphah = reshape(A * d + G * (y - X * d), ns, nobs), V = cat([V[block(t), block(t)] for t in 1:nobs]...; dims = 3))
+    D = A - G * X
+    V = W - G * ZZ * W + D * Vd * D'
+    return (alphah = Float64.(reshape(A * d + G * (y - X * d), ns, nobs)),
+            V = Float64.(cat([V[block(t), block(t)] for t in 1:nobs]...; dims = 3)))
 end
 
 # the same where the data don't identify every diffuse state: Var(α_t | y) with the variance P1 + κ*Pinf in period 1 is
@@ -181,17 +186,17 @@ end
             u = univariate_kalman_smoother(Y, Z, diag(H), D.T, D.R, D.Q, zeros(5), D.Pinf0, D.Pstar0, 1e-12, 1e-8,
                                            D.data_pattern(Y); state_uncertainty = true)
             @test u.d in 3:5
-            @test D.gap(u.alphahat, f.alphah) < 1e-8
-            @test D.gap(u.V, f.V) < 1e-8
+            @test D.gap(u.alphahat, f.alphah) < 1e-9
+            @test D.gap(u.V, f.V) < 1e-9
             # smoother_redux: the variance of the states is the same
             v = univariate_kalman_smoother(Y, Z, diag(H), D.T, D.R, D.Q, zeros(5), D.Pinf0, D.Pstar0, 1e-12, 1e-8,
                                            D.data_pattern(Y); state_uncertainty = true, redux = true)
-            @test D.gap(v.V[1:5, 1:5, :], f.V) < 1e-8
+            @test D.gap(v.V[1:5, 1:5, :], f.V) < 1e-9
             r = D.run(Y, Z, H; kalman_tol = 1e-12)
             # sample c: the univariate step with an observation where Finf = 0
             label == :c && @test findall(r.univariate) == [1, 3, 4]
-            @test D.gap(r.arrays.alphah, f.alphah) < 1e-8
-            @test D.gap(r.arrays.V, f.V) < 1e-8
+            @test D.gap(r.arrays.alphah, f.alphah) < 1e-9
+            @test D.gap(r.arrays.V, f.V) < 1e-9
         end
     end
 end
