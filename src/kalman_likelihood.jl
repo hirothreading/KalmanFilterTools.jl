@@ -71,6 +71,9 @@ KalmanLikelihoodWs(ny, ns, np, nobs) = KalmanLikelihoodWs{Float64, Int64}(ny, ns
 # whether MATLAB's likelihood is a complex number: some period after the presample has a forecast error
 # variance with a negative determinant (indefinite_F below); the value returned is then its real part.
 # Without the Ref such a period is a DomainError. Meaningless where -Inf is returned.
+# `lagged_states`: a range of states that contains every nonzero column of T (Dynare's state vector holds observed
+# variables that are not lagged: their columns of T are zero). The products of the update then leave these columns out:
+# the same sums, but shorter BLAS calls, whose last bits may differ on some processors. Without it nothing changes.
 function kalman_likelihood(Y::AbstractMatrix{X},
                            Z::AbstractVecOrMat{W},
                            H::AbstractMatrix{U},
@@ -86,7 +89,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            kalman_tol::Union{Nothing, Real} = nothing,
                            riccati_tol::Real = -1.0,
                            steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing,
-                           complex_likelihood::Union{Nothing, Base.RefValue{Bool}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           complex_likelihood::Union{Nothing, Base.RefValue{Bool}} = nothing,
+                           lagged_states::Union{Nothing, AbstractUnitRange{<:Integer}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
@@ -97,6 +101,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     riccati && fill!(riccati_oldK(ws), Inf)
     steady_state_start === nothing || (steady_state_start[] = last + 1)
     complex_likelihood === nothing || (complex_likelihood[] = false)
+    lag = lagged_range(lagged_states, T, ws.QQ, a, P)
     t = start
     iy = (start - 1)*ny + 1
     @inbounds while t <= last
@@ -119,6 +124,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             log_dF, negative, iF = indefinite_F(ws.F, kalman_tol)
             negative && t >= start + presample && negative_determinant!(complex_likelihood)
             ws.lik[t] = log_dF + indefinite_step!(a, P, Z, T, iF, ws.v, ws.ZP, ws.K, ws)
+            lag = all_states(T)
             if riccati && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
                 negative && last >= max(t + 1, start + presample) && negative_determinant!(complex_likelihood)
@@ -132,6 +138,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                 cholHset = true
             end
             ws.lik[t] = univariate_step!(Y, t, Z, H, T, ws.QQ, a, P, ws.kalman_tol, ws)
+            lag = all_states(T)
             # no gain computed in this period: the next one can't be the last of the full filter
             riccati && fill!(riccati_oldK(ws), Inf)
         else
@@ -139,11 +146,11 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             get_iFv!(ws.iFv, ws.cholF, ws.v)
             ws.lik[t] = log(det_from_cholesky(ws.cholF)) + LinearAlgebra.dot(ws.v, ws.iFv)
             # K = iF*Z*P
-            get_K!(ws.K, ws.ZP, ws.cholF)
+            get_K!(ws.K, ws.ZP, ws.cholF, lag)
             # a = T(a + K'*v)
             update_a!(a, ws.K, ws.v, ws.a1, T)
             # P = T*(P - K'*Z*P)*T'+ QQ
-            update_P!(P, T, ws.QQ, ws.K, ws.ZP, ws.PTmp)
+            update_P!(P, T, ws.QQ, ws.K, ws.ZP, ws.PTmp, lag)
             if riccati && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
                 # kalman_filter_ss.m from the next period: K, F of this period
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
@@ -174,7 +181,8 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                            kalman_tol::Union{Nothing, Real} = nothing,
                            riccati_tol::Real = -1.0,
                            steady_state_start::Union{Nothing, Base.RefValue{Int}} = nothing,
-                           complex_likelihood::Union{Nothing, Base.RefValue{Bool}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
+                           complex_likelihood::Union{Nothing, Base.RefValue{Bool}} = nothing,
+                           lagged_states::Union{Nothing, AbstractUnitRange{<:Integer}} = nothing) where {U <: AbstractFloat, W <: Real, V <: Integer, X <: Union{AbstractFloat, Missing}}
     ny = size(Y,1)
     nobs = last - start + 1
     # QQ = R*Q*R'
@@ -188,6 +196,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     riccati && fill!(riccati_oldK(ws), Inf)
     steady_state_start === nothing || (steady_state_start[] = last + 1)
     complex_likelihood === nothing || (complex_likelihood[] = false)
+    lag = lagged_range(lagged_states, T, ws.QQ, a, P)
     t = start
     iy = (start - 1)*ny + 1
     ncolZ = size(Z, 2)
@@ -200,9 +209,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             ws.lik[t] = 0.0
             mul!(ws.a1, T, a)
             copy!(a, ws.a1)
-            mul!(ws.PTmp, T, P)
-            copy!(P, ws.QQ)
-            mul!(P, ws.PTmp, transpose(T), 1.0, 1.0)
+            predict_P!(P, T, ws.QQ, ws.PTmp, lag)
             t += 1
             continue
         end
@@ -230,6 +237,7 @@ function kalman_likelihood(Y::AbstractMatrix{X},
             log_dF, negative, iF = indefinite_F(vF, kalman_tol)
             negative && t >= start + presample && negative_determinant!(complex_likelihood)
             ws.lik[t] = ndata*l2pi + log_dF + indefinite_step!(a, P, vZsmall, T, iF, vv, vZP, vK, ws)
+            lag = all_states(T)
             if riccati && t >= no_more_missing && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
                 negative && last >= max(t + 1, start + presample) && negative_determinant!(complex_likelihood)
@@ -243,17 +251,18 @@ function kalman_likelihood(Y::AbstractMatrix{X},
                 cholHset = true
             end
             ws.lik[t] = ndata*l2pi + univariate_step!(Y, t, Z, H, T, ws.QQ, a, P, ws.kalman_tol, ws, pattern)
+            lag = all_states(T)
             riccati && t >= no_more_missing && fill!(riccati_oldK(ws), Inf)
         else
             # iFv = inv(F)*v
             get_iFv!(viFv, vcholF, vv)
             ws.lik[t] = ndata*l2pi + log(det_from_cholesky(vcholF)) + LinearAlgebra.dot(vv, viFv)
             # K = iF*Z*P
-            get_K!(vK, vZP, vcholF)
+            get_K!(vK, vZP, vcholF, lag)
             # a = T(a + K'*v)
             update_a!(a, vK, vv, ws.a1, T)
             # P = T*(P - K'*Z*P)*T'+ QQ
-            update_P!(P, T, ws.QQ, vK, vZP, ws.PTmp)
+            update_P!(P, T, ws.QQ, vK, vZP, ws.PTmp, lag)
             # from no_more_missing on, every variable is observed: vK is the whole of ws.K
             if riccati && t >= no_more_missing && riccati_steady!(riccati_oldK(ws), ws.K, riccati_tol)
                 steady_state_start === nothing || (steady_state_start[] = t + 1)
@@ -265,6 +274,39 @@ function kalman_likelihood(Y::AbstractMatrix{X},
     end
     @inbounds vlik = view(ws.lik, start + presample:last)
     return @inbounds -0.5*sum(vlik)
+end
+
+# every state
+all_states(T::AbstractMatrix) = 1:size(T, 2)
+
+"""
+    lagged_range(lagged_states, T, QQ, a, P) -> UnitRange{Int}
+
+The columns of `T` that the products of `kalman_likelihood` use: `lagged_states`, or every column (`nothing` or an empty
+range, and the cases below). With finite numbers a product with a zero column adds nothing, so leaving it out changes no
+sum. Every column is used
+- if a column of `T` outside `lagged_states` isn't zero;
+- if an element of `T`, `QQ` or of the initial state `a`, `P` is not finite or is larger than 1e100: `0 * Inf` is `NaN`,
+  which the shorter products would miss. From smaller elements a `T` that isn't explosive doesn't take the recursion near
+  the largest Float64 as long as every F is positive definite (an update doesn't increase the variances of the states);
+  `kalman_likelihood` goes back to every column after a period where F isn't;
+- with fewer than 4 states or 2 lagged states: `mul!` doesn't call BLAS for 2 x 2 and 3 x 3 matrices, and BLAS and
+  LAPACK treat a single column as a vector: other last bits, and nothing to gain.
+"""
+function lagged_range(lagged_states, T::AbstractMatrix, QQ::AbstractMatrix, a::AbstractVector, P::AbstractMatrix)
+    ns = size(T, 2)
+    (lagged_states === nothing || isempty(lagged_states)) && return 1:ns
+    lag = Int(first(lagged_states)):Int(last(lagged_states))
+    first(lag) >= 1 && last(lag) <= ns || throw(ArgumentError("lagged_states = $lag is not a range of the $ns states"))
+    ns >= 4 && length(lag) >= 2 || return 1:ns
+    @inbounds for j in 1:ns
+        j in lag && continue
+        for i in axes(T, 1)
+            iszero(T[i, j]) || return 1:ns
+        end
+    end
+    small(x) = all(e -> abs(e) <= 1e100, x)
+    return small(T) && small(QQ) && small(a) && small(P) ? lag : 1:ns
 end
 
 # A forecast error variance F that is not positive definite (its Cholesky decomposition fails) but

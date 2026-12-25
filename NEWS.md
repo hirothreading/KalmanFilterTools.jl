@@ -1,5 +1,10 @@
 0.1.12-DEV
 ==========
+- kalman_likelihood, both methods: optional keyword lagged_states, a range of states that contains every nonzero column
+  of T. The products of the update then leave out the zero columns (Dynare's observed variables that are not lagged):
+  the same sums in shorter BLAS calls. Every column is used where the range misses a nonzero column, where T, R*Q*R', a
+  or P isn't finite, and after a period whose F isn't positive definite. Without the keyword nothing changes.
+- get_F! with a selection vector, and the test of the switch to the steady-state filter: faster, the same numbers.
 - variances of the smoothed states in the diffuse periods where an observation has Finf = 0, univariate recursions
   (the univariate step of diffuse_kalman_smoother!, taken where Finf is singular, and univariate_kalman_smoother with
   state_uncertainty): N1 is multiplied by L_i at such an observation. It was left unchanged, as in MATLAB Dynare 7.2's

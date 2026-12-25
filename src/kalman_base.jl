@@ -200,6 +200,9 @@ function get_K!(K::AbstractArray{T}, ZP::AbstractArray{T}, cholF::AbstractArray{
     LAPACK.potrs!('U', cholF, K)
 end
 
+# K = iF*Z*P: at least the columns `lag` (lagged_range)
+get_K!(K::AbstractArray, ZP::AbstractArray, cholF::AbstractArray, lag::UnitRange{Int}) = get_K!(K, ZP, cholF)
+
 # K1  = iFinf*(Z*Pstar - Fstar*K0)                           %(5.12) DK(2012);
 function get_K1!(K1::AbstractArray{T}, Z::AbstractArray{T}, Pstar::AbstractArray{T}, Fstar::AbstractArray{T}, K0::AbstractArray{T}, cholF::AbstractArray{T}) where {T<:AbstractFloat}
     mul!(K1, Z, Pstar)
@@ -703,6 +706,18 @@ function update_P!(P::AbstractArray{U}, T::AbstractArray{U}, QQ::AbstractArray{U
     mul!(Ptmp, T, P)
     copy!(P, QQ)
     gemm!('N', 'T', 1.0, Ptmp, T, 1.0, P)
+end
+
+# P = T*(P - K'*Z*P)*T'+ QQ, where the columns of T outside `lag` are zero (lagged_range)
+function update_P!(P::AbstractArray{U}, T::AbstractArray{U}, QQ::AbstractArray{U}, K::AbstractArray{U}, ZP::AbstractArray{U}, Ptmp::AbstractArray{U}, lag::UnitRange{Int}) where {U<:AbstractFloat}
+    return update_P!(P, T, QQ, K, ZP, Ptmp)
+end
+
+# P = T*P*T' + QQ, where the columns of T outside `lag` are zero (lagged_range)
+function predict_P!(P::AbstractArray{U}, T::AbstractArray{U}, QQ::AbstractArray{U}, Ptmp::AbstractArray{U}, lag::UnitRange{Int}) where {U<:AbstractFloat}
+    mul!(Ptmp, T, P)
+    copy!(P, QQ)
+    mul!(P, Ptmp, transpose(T), 1.0, 1.0)
 end
 
 # P = P - K'*Z*P
