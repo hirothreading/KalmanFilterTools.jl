@@ -122,8 +122,23 @@ end
 # F = P(z,z) + H
 function get_F!(f::AbstractMatrix{T}, zp::AbstractArray{T}, z::AbstractVector{I}, p::AbstractMatrix{T}, h::AbstractMatrix{T}) where {I<:Integer,T<:AbstractFloat}
     copy!(f, h)
-    zp .= view(p, z, :)
-    f .+= view(zp, :, z)
+    # zp = p[z, :]; the bounds are checked once, not in the loops
+    ny = length(z)
+    size(zp) == (ny, size(p, 2)) && size(f) == (ny, ny) || throw(DimensionMismatch("get_F!"))
+    checkbounds(p, z, :)
+    checkbounds(zp, :, z)
+    @inbounds for j in axes(zp, 2)
+        @simd for i = 1:ny
+            zp[i, j] = p[z[i], j]
+        end
+    end
+    @inbounds for j = 1:ny
+        zj = z[j]
+        @simd for i = 1:ny
+            f[i, j] += zp[i, zj]
+        end
+    end
+    return f
 end
 
 function get_Finf!(z::AbstractVector{T}, p::AbstractArray{T}, zp::AbstractVector{T}) where {T<:AbstractFloat}

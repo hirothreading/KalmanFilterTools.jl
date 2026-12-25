@@ -347,15 +347,19 @@ MATLAB's `notsteady = max(abs(K(:) - oldK)) > riccati_tol` negated, with MATLAB'
 skipped; NaN when every difference is NaN); then `oldK = K(:)` (copied into `oldK`).
 """
 function riccati_steady!(oldK::AbstractArray{T}, K::AbstractArray{T}, riccati_tol::Real) where {T <: AbstractFloat}
-    # the largest non-NaN difference (a NaN difference fails `d > m`); -Inf if there is none,
-    # which compares as MATLAB's NaN does: not larger than riccati_tol (>= 0)
-    m = T(-Inf)
-    @inbounds @simd for i in eachindex(oldK, K)
-        d = abs(K[i] - oldK[i])
-        m = ifelse(d > m, d, m)
-        oldK[i] = K[i]
+    steady = !gain_moves(oldK, K, riccati_tol)
+    copyto!(oldK, K)
+    return steady
+end
+
+# whether one difference is larger than riccati_tol: `max(abs(K(:) - oldK)) > riccati_tol` with MATLAB's max (a NaN
+# difference isn't larger; if every difference is NaN, MATLAB's NaN isn't either). It stops at the first one, from the
+# end, where the lagged states are in Dynare's state vector
+function gain_moves(oldK::AbstractArray{T}, K::AbstractArray{T}, riccati_tol::Real) where {T <: AbstractFloat}
+    @inbounds for i in reverse(eachindex(oldK, K))
+        abs(K[i] - oldK[i]) > riccati_tol && return true
     end
-    return !(m > riccati_tol)
+    return false
 end
 
 # MATLAB's no_more_missing_observations (describe_missing_data.m): the period after the last one
